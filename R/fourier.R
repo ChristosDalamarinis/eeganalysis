@@ -793,24 +793,38 @@ eeg_fft <- function(input_obj,
 #'
 #' @param input_obj     An object of class 'eeg', 'eeg_epochs', or 'eeg_evoked'.
 #' @param window_length Numeric or NULL. Segment length in seconds. NULL
-#'   (default) uses segments of 2048 samples, or the whole signal (the whole
-#'   epoch for 'eeg_epochs') when it is shorter. 2048 samples is a sample
-#'   count, so the length in seconds depends on the sampling rate: 8 s at
-#'   256 Hz, 4 s at 512 Hz, 2 s at 1024 Hz, 1 s at 2048 Hz.
+#'   (default) uses segments of \code{n_fft} samples when \code{n_fft} is
+#'   given, otherwise segments of 2048 samples; in both cases the whole
+#'   signal (the whole epoch for 'eeg_epochs') is used when it is shorter.
+#'   2048 samples is a sample count, so the length in seconds depends on the
+#'   sampling rate: 8 s at 256 Hz, 4 s at 512 Hz, 2 s at 1024 Hz, 1 s at
+#'   2048 Hz.
 #'   The segment length sets the frequency resolution:
 #'   delta_f = 1 / segment length in seconds. Longer segments give finer
 #'   resolution but fewer segments (more variance). If a given window_length
 #'   exceeds the signal length, the whole signal is used as one segment and a
-#'   warning is issued.
+#'   warning is issued. If \code{n_fft} is given and is shorter than
+#'   window_length, the segments are shortened to \code{n_fft} samples and a
+#'   message says so.
 #' @param overlap  Numeric in [0, 1). Fractional overlap between consecutive
 #'   segments (default: 0 = segments side by side, no sample used twice).
 #'   Higher overlap smooths the PSD estimate but does not increase effective
 #'   degrees of freedom proportionally.
 #' @param window   Character. Spectral window: "hann" (default), "hamming",
 #'   "blackman", or "none". The window is applied per-segment before FFT.
-#' @param n_fft    Integer or NULL. FFT length per segment. NULL (default) uses
-#'   the segment length. A value larger than the segment length zero-pads each
-#'   segment, interpolating the spectrum (does not increase resolution).
+#' @param n_fft    Integer or NULL. FFT length per segment, in samples. NULL
+#'   (default) uses the segment length. A given n_fft works like this:
+#'   \itemize{
+#'     \item window_length is NULL: n_fft also sets the segment length, so
+#'       the segments are n_fft samples long. When the signal is shorter
+#'       than n_fft, the whole signal is one segment, zero-padded to n_fft.
+#'     \item n_fft is larger than the segment: each segment is zero-padded
+#'       to n_fft, which puts the dots of the spectrum closer together
+#'       (it does not increase the true resolution).
+#'     \item n_fft is smaller than the segment given by window_length: the
+#'       segment is shortened to n_fft samples, because an FFT of n_fft
+#'       points cannot hold a longer segment, and a message says so.
+#'   }
 #' @param per_epoch Logical. Only for 'eeg_epochs'. Compute Welch PSD per epoch
 #'   then average, rather than averaging epochs in the time domain first.
 #'   Default: FALSE.
@@ -856,6 +870,9 @@ eeg_fft <- function(input_obj,
 #'   # 2 s segments with 50% overlap
 #'   psd <- eeg_psd_welch(eeg, window_length = 2, overlap = 0.5)
 #'
+#'   # 512-sample segments (1 s at 512 Hz), set through n_fft
+#'   psd <- eeg_psd_welch(eeg, n_fft = 512)
+#'
 #'   # Use every sample, even inside "bad" annotations
 #'   psd <- eeg_psd_welch(eeg, reject_by_annotation = FALSE)
 #'
@@ -893,6 +910,13 @@ eeg_psd_welch <- function(input_obj,
   if (!is.null(window_length) &&
       (!is.numeric(window_length) || length(window_length) != 1 || window_length <= 0)) {
     stop("window_length must be NULL or a single positive number (seconds).",
+         call. = FALSE)
+  }
+
+  if (!is.null(n_fft) &&
+      (!is.numeric(n_fft) || length(n_fft) != 1 || is.na(n_fft) ||
+       n_fft < 1 || n_fft != round(n_fft))) {
+    stop("n_fft must be NULL or a single positive whole number (samples).",
          call. = FALSE)
   }
   
@@ -949,19 +973,30 @@ eeg_psd_welch <- function(input_obj,
   # ========== SHARED SETUP HELPER ==========
   .welch_setup <- function(sr, n_samp) {
     if (is.null(window_length)) {
-      # Default segment: 2048 samples, or the whole signal when it is shorter
-      win_samp <- min(2048L, n_samp)
+      # No segment length given: segments of n_fft samples when n_fft is
+      # given, otherwise of 2048 samples; never longer than the signal
+      win_samp <- min(if (is.null(n_fft)) 2048L else as.integer(n_fft), n_samp)
     } else {
-      win_samp <- round(window_length * sr)
+      asked    <- round(window_length * sr)
+      win_samp <- asked
       if (win_samp > n_samp) {
         warning("window_length (", window_length, " s = ", win_samp, " samples) ",
                 "exceeds signal length (", n_samp, " samples). ",
                 "Using full signal as a single segment.", call. = FALSE)
         win_samp <- n_samp
       }
+      # An FFT of n_fft points cannot hold a longer segment, so the segment
+      # is shortened to n_fft samples, and the user is told
+      if (!is.null(n_fft) && n_fft < win_samp) {
+        message("eeg_psd_welch(): n_fft = ", n_fft, " is shorter than ",
+                "window_length = ", window_length, " s (", asked, " samples), ",
+                "so each segment is shortened to ", n_fft, " samples (",
+                round(n_fft / sr, 4), " s).")
+        win_samp <- as.integer(n_fft)
+      }
     }
     step     <- max(1L, round(win_samp * (1 - overlap)))
-    n_fft_w  <- if (is.null(n_fft)) win_samp else max(as.integer(n_fft), win_samp)
+    n_fft_w  <- if (is.null(n_fft)) win_samp else as.integer(n_fft)
     win_vec  <- .make_window(win_samp, window)
     n_half   <- floor(n_fft_w / 2L) + 1L
     freqs    <- .rfft_freqs(n_fft_w, sr)

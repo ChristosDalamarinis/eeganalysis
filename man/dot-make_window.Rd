@@ -36,7 +36,7 @@ eeg_multitaper() - Multitaper spectral estimation using Discrete Prolate
 Spheroidal Sequences (DPSS / Slepian tapers). Provides
 an optimal bias-variance trade-off via multiple
 orthogonal tapers. Low-bias mode (default) retains only
-tapers with spectral concentration eigenvalue >= 0.9.
+tapers with a spectral concentration ratio above 0.9.
 Supports fmin/fmax trimming and DC removal.
 Output in uV^2/Hz.
 
@@ -76,7 +76,7 @@ $average       - aggregation method used: "mean" or "median"
 Multitaper-specific fields:
 $time_bandwidth - time-bandwidth product NW
 $n_tapers       - number of tapers actually used (after low_bias filtering)
-$segment_length - segment length in seconds (eeg input only)
+$segment_length - segment length in seconds actually used (eeg input only)
 $overlap        - fractional overlap between segments (eeg input only)
 $n_segments     - number of segments used (eeg input only)
 

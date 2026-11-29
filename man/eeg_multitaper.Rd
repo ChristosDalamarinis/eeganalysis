@@ -50,10 +50,11 @@ before applying tapers on every analysis segment. Prevents DC energy from
 leaking into adjacent low-frequency bins.}
 
 \item{low_bias}{Logical. If TRUE (default), discard any DPSS taper
-whose spectral concentration eigenvalue is below 0.9. Higher-order tapers
-with low eigenvalues leak energy from outside the target band, biasing the
+whose spectral concentration ratio is below 0.9. Higher-order tapers
+with low ratios leak energy from outside the target band, biasing the
 PSD estimate. Keeping only well-concentrated tapers reduces bias at a small
-variance cost (fewer tapers = slightly less averaging).}
+variance cost (fewer tapers = slightly less averaging). The tapers that
+are kept are averaged with their ratios as weights.}
 
 \item{verbose}{Logical. Print processing summary. Default: TRUE.}
 }
@@ -65,11 +66,22 @@ An object of class 'eeg_spectrum'. Output units are uV^2/Hz.
 \description{
 Estimates the PSD using the multitaper method (Thomson, 1982). Multiple
 orthogonal Discrete Prolate Spheroidal Sequences (DPSS / Slepian tapers)
-are applied to the signal; the resulting periodograms are averaged. This
-approach simultaneously controls spectral leakage (bias) and reduces
-variance without the frequency-resolution loss of simple averaging.
+are applied to the signal; the resulting periodograms are averaged (with
+weights, see below). This approach simultaneously controls spectral leakage
+(bias) and reduces variance without the frequency-resolution loss of simple
+averaging.
 }
 \details{
+The tapers are periodic Slepian windows: each one is the symmetric window
+of n + 1 points with its last point dropped, the usual form for spectra.
+Every taper has a concentration ratio, the share of its energy that stays
+inside the half-bandwidth W (between 0 and 1; the closer to 1, the less
+power from other frequencies leaks in). The periodograms are averaged with
+these ratios as weights, so a taper that leaks more counts a little less.
+For example, with NW = 4 and a 1 s epoch at 512 Hz the seven ratios are
+1.000, 1.000, 1.000, 1.000, 0.999, 0.993 and 0.937, so the seventh taper
+counts about 6 percent less than the first.
+
 The key parameter is \code{time_bandwidth} (NW): larger values give more
 spectral smoothing but coarser frequency resolution. For EEG, NW = 4
 (with k = 7 tapers) is a common default. The spectral half-bandwidth is

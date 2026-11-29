@@ -222,119 +222,82 @@
 }
 
 
-#' Compute Discrete Prolate Spheroidal Sequences (DPSS / Slepian tapers)
+#' Slepian tapers and their weights for eeg_multitaper()
 #'
-#' Uses the symmetric tridiagonal commuting matrix approach (Slepian 1978,
-#' Thomson 1982). The eigenvectors of this tridiagonal matrix are the DPSS.
-#' This is numerically stable for typical EEG epoch lengths (n <= ~4096).
-#' For very long signals (n > 4096) consider segmenting first.
+#' Builds the tapers for segments of \code{n} samples with
+#' \code{.dpss_tapers()} (in filter1.R): periodic Slepian windows, i.e. the
+#' symmetric window of \code{n + 1} points with its last point dropped. Each
+#' taper comes with its concentration ratio, the share of its energy that lies
+#' inside the half-bandwidth (between 0 and 1). The ratios are the weights
+#' with which \code{.mtaper_psd()} averages the spectra of the tapered copies.
+#' With \code{low_bias = TRUE}, tapers with a ratio below 0.9 are dropped (if
+#' that would drop all of them, the best one is kept, with a warning).
 #'
-#' @param n  Integer. Signal length.
-#' @param nw Numeric. Time-bandwidth product (e.g. 4 gives NW=4).
-#' @param k  Integer. Number of tapers to return (k <= 2*nw - 1 recommended).
-#' @return A named list with two elements:
-#'   \describe{
-#'     \item{tapers}{Numeric matrix \[n x k]. Columns are the DPSS tapers,
-#'       normalised to unit energy. Sign convention: first element positive.}
-#'     \item{eigenvalues}{Numeric vector of length k. Spectral concentration
-#'       eigenvalue for each taper (values in (0, 1]). Higher is better;
-#'       tapers with eigenvalue < 0.9 have meaningful spectral leakage.}
-#'   }
+#' @param n        Integer. Segment length in samples.
+#' @param nw       Numeric. Time-bandwidth product NW.
+#' @param k        Integer. Number of tapers requested.
+#' @param low_bias Logical. Drop the tapers with a ratio below 0.9.
+#' @return A list with \code{tapers} (numeric matrix \[n x k], one taper per
+#'   column) and \code{weights} (numeric, length k, the ratios of those
+#'   tapers).
 #' @keywords internal
-.compute_dpss <- function(n, nw, k) {
-  W <- nw / n           # normalised half-bandwidth
-
-  # Diagonal and off-diagonal elements of the tridiagonal commuting matrix
-  i_main  <- 0L:(n - 1L)
-  d_main  <- ((n - 1L - 2L * i_main) / 2)^2 * cos(2 * pi * W)
-  i_off   <- seq_len(n - 1L)
-  d_off   <- i_off * (n - i_off) / 2
-
-  # Build full symmetric tridiagonal matrix
-  T_mat <- diag(d_main)
-  for (i in i_off) {
-    T_mat[i, i + 1L] <- d_off[i]
-    T_mat[i + 1L, i] <- d_off[i]
+.mtaper_windows <- function(n, nw, k, low_bias) {
+  if (n < 4L || nw >= (n + 1) / 2) {
+    stop("Segments of ", n, " samples are too short for time_bandwidth = ",
+         nw, ": a segment needs at least 4 samples and more than ",
+         "2 * time_bandwidth - 1 samples. Use longer segments or a smaller ",
+         "time_bandwidth.", call. = FALSE)
   }
-
-  # Eigen-decomposition (symmetric); take the k vectors with largest |eigenvalue|
-  eig    <- eigen(T_mat, symmetric = TRUE)
-  ord    <- order(abs(eig$values), decreasing = TRUE)
-  tapers <- eig$vectors[, ord[seq_len(k)], drop = FALSE]
-
-  # Normalise each taper: unit energy, positive first element (sign convention)
-  for (j in seq_len(k)) {
-    if (tapers[1L, j] < 0) tapers[, j] <- -tapers[, j]
-    tapers[, j] <- tapers[, j] / sqrt(sum(tapers[, j]^2))
+  dp      <- .dpss_tapers(n, nw, k, ratios = TRUE)
+  tapers  <- t(dp$tapers)
+  weights <- dp$ratios
+  if (low_bias) {
+    keep <- weights >= 0.9
+    if (!any(keep)) {
+      warning("low_bias = TRUE removed all tapers; retaining the best one.",
+              call. = FALSE)
+      keep[which.max(weights)] <- TRUE
+    }
+    tapers  <- tapers[, keep, drop = FALSE]
+    weights <- weights[keep]
   }
-
-  list(tapers = tapers, eigenvalues = .dpss_eigenvalues(n, nw, tapers))
-}
-
-
-#' Compute spectral concentration eigenvalues for DPSS tapers
-#'
-#' For each taper, the eigenvalue lambda measures what fraction of the taper's
-#' energy falls inside the target bandwidth \[-W, W].  Lambda = 1 means perfect
-#' concentration (zero leakage); values below ~0.9 indicate meaningful leakage
-#' from outside the band.  The computation uses the exact sinc inner-product
-#' formula: lambda_k = v_k^T B v_k, where B\[i,j] = sin(2*pi*W*(i-j))/(pi*(i-j))
-#' and B\[i,i] = 2*W.
-#'
-#' @param n      Integer. Signal length (number of samples).
-#' @param nw     Numeric. Time-bandwidth product (same as passed to
-#'               \code{.compute_dpss}).
-#' @param tapers Numeric matrix \[n x k] of normalised DPSS tapers.
-#' @return Numeric vector of length k with eigenvalues in (0, 1].
-#' @keywords internal
-.dpss_eigenvalues <- function(n, nw, tapers) {
-  W   <- nw / n                              # normalised half-bandwidth
-  k   <- ncol(tapers)
-  idx <- outer(seq_len(n), seq_len(n), "-") # difference matrix [n x n]
-
-  # Sinc concentration matrix: B[i,j] = sin(2*pi*W*(i-j)) / (pi*(i-j))
-  # Diagonal (i == j, idx == 0): limit is 2W
-  B         <- sin(2 * pi * W * idx) / (pi * idx)
-  diag(B)   <- 2 * W
-
-  # Eigenvalue for taper j: v_j^T * B * v_j
-  # (tapers are unit-energy so this is already the concentration ratio)
-  eigvals <- numeric(k)
-  for (j in seq_len(k)) {
-    v          <- tapers[, j]
-    eigvals[j] <- as.numeric(crossprod(v, B %*% v))
-  }
-  pmin(eigvals, 1.0)   # clamp floating-point overshoot
+  list(tapers = tapers, weights = weights)
 }
 
 
 #' Apply pre-computed DPSS tapers to a signal and return multitaper PSD
 #'
-#' @param x      Numeric vector of length n (must match nrow of tapers).
-#' @param sr     Numeric. Sampling rate in Hz.
-#' @param tapers Numeric matrix \[n x k] from .compute_dpss().
+#' The spectra of the tapered copies are averaged with the given weights:
+#' taper j counts \code{weights[j] / sum(weights)}.
+#'
+#' @param x       Numeric vector of length n (must match nrow of tapers).
+#' @param sr      Numeric. Sampling rate in Hz.
+#' @param tapers  Numeric matrix \[n x k] from .mtaper_windows().
+#' @param weights Numeric vector of length k: the weight of each taper (its
+#'   concentration ratio, from .mtaper_windows()). Default: all equal.
 #' @return Numeric vector of PSD estimates (uV^2/Hz), length floor(n/2)+1.
 #' @keywords internal
-.mtaper_psd <- function(x, sr, tapers) {
+.mtaper_psd <- function(x, sr, tapers, weights = rep(1, ncol(tapers))) {
   n      <- length(x)
   k      <- ncol(tapers)
   n_half <- floor(n / 2L) + 1L
   dbl    <- .mirror_bins(n)
   acc    <- numeric(n_half)
-  
+
   for (j in seq_len(k)) {
     X   <- fft(x * tapers[, j])[seq_len(n_half)]
-    # Each taper has unit energy (sum(taper^2) = 1), so the 1/n of the
+    # Each taper has unit energy over its n + 1 points (sum(taper^2) = 1) and
+    # almost unit energy over the n points used here, so the 1/n of the
     # length normalisation is already inside it: divide by sr only. Dividing
     # by n * sr here made the PSD n times too small (1024x for 2 s at 512 Hz).
     p   <- (Mod(X)^2) / sr
     # Double every bin that has a mirror twin: not DC, and not the last bin
     # when n is even (the Nyquist bin); when n is odd the last bin is doubled
     p[dbl] <- 2 * p[dbl]
-    acc <- acc + p
+    acc <- acc + weights[j] * p
   }
-  
-  acc / k    # average across tapers
+
+  acc / sum(weights)    # weighted average across tapers
 }
 
 
@@ -1277,9 +1240,20 @@ eeg_psd_welch <- function(input_obj,
 #'
 #' Estimates the PSD using the multitaper method (Thomson, 1982). Multiple
 #' orthogonal Discrete Prolate Spheroidal Sequences (DPSS / Slepian tapers)
-#' are applied to the signal; the resulting periodograms are averaged. This
-#' approach simultaneously controls spectral leakage (bias) and reduces
-#' variance without the frequency-resolution loss of simple averaging.
+#' are applied to the signal; the resulting periodograms are averaged (with
+#' weights, see below). This approach simultaneously controls spectral leakage
+#' (bias) and reduces variance without the frequency-resolution loss of simple
+#' averaging.
+#'
+#' The tapers are periodic Slepian windows: each one is the symmetric window
+#' of n + 1 points with its last point dropped, the usual form for spectra.
+#' Every taper has a concentration ratio, the share of its energy that stays
+#' inside the half-bandwidth W (between 0 and 1; the closer to 1, the less
+#' power from other frequencies leaks in). The periodograms are averaged with
+#' these ratios as weights, so a taper that leaks more counts a little less.
+#' For example, with NW = 4 and a 1 s epoch at 512 Hz the seven ratios are
+#' 1.000, 1.000, 1.000, 1.000, 0.999, 0.993 and 0.937, so the seventh taper
+#' counts about 6 percent less than the first.
 #'
 #' The key parameter is \code{time_bandwidth} (NW): larger values give more
 #' spectral smoothing but coarser frequency resolution. For EEG, NW = 4
@@ -1324,10 +1298,11 @@ eeg_psd_welch <- function(input_obj,
 #'   before applying tapers on every analysis segment. Prevents DC energy from
 #'   leaking into adjacent low-frequency bins.
 #' @param low_bias       Logical. If TRUE (default), discard any DPSS taper
-#'   whose spectral concentration eigenvalue is below 0.9. Higher-order tapers
-#'   with low eigenvalues leak energy from outside the target band, biasing the
+#'   whose spectral concentration ratio is below 0.9. Higher-order tapers
+#'   with low ratios leak energy from outside the target band, biasing the
 #'   PSD estimate. Keeping only well-concentrated tapers reduces bias at a small
-#'   variance cost (fewer tapers = slightly less averaging).
+#'   variance cost (fewer tapers = slightly less averaging). The tapers that
+#'   are kept are averaged with their ratios as weights.
 #' @param verbose        Logical. Print processing summary. Default: TRUE.
 #'
 #' @return An object of class 'eeg_spectrum'. Output units are uV^2/Hz.
@@ -1415,21 +1390,11 @@ eeg_multitaper <- function(input_obj,
     starts   <- seq(1L, n_tp - win_samp + 1L, by = step)
     n_half   <- floor(win_samp / 2L) + 1L
     freqs    <- .rfft_freqs(win_samp, sr)
-    dpss         <- .compute_dpss(win_samp, time_bandwidth, n_tapers)
-    tapers       <- dpss$tapers
-    eigvals      <- dpss$eigenvalues
+    mt           <- .mtaper_windows(win_samp, time_bandwidth, n_tapers, low_bias)
+    tapers       <- mt$tapers
+    weights      <- mt$weights
     n_tapers_req <- n_tapers
-    if (low_bias) {
-      keep <- eigvals >= 0.9
-      if (!any(keep)) {
-        warning("low_bias = TRUE removed all tapers; retaining the best one.",
-                call. = FALSE)
-        keep[which.max(eigvals)] <- TRUE
-      }
-      tapers   <- tapers[, keep, drop = FALSE]
-      eigvals  <- eigvals[keep]
-      n_tapers <- sum(keep)
-    }
+    n_tapers     <- ncol(tapers)
     h_bw   <- round(time_bandwidth / win_samp * sr, 3)
     bad_ch <- .find_bad_channels(data_mat, chan_names)
     if (length(bad_ch) > 0L) data_mat[bad_ch, ] <- 0.0
@@ -1459,7 +1424,7 @@ eeg_multitaper <- function(input_obj,
       for (s_start in starts) {
         seg <- data_mat[i, s_start:(s_start + win_samp - 1L)]
         if (remove_dc) seg <- seg - mean(seg)
-        seg_acc  <- seg_acc + .mtaper_psd(seg, sr, tapers)
+        seg_acc  <- seg_acc + .mtaper_psd(seg, sr, tapers, weights)
       }
       psd_mat[i, ] <- seg_acc / length(starts)
     }
@@ -1511,21 +1476,11 @@ eeg_multitaper <- function(input_obj,
     n_ep       <- dim(data_arr)[3L]
     n_half     <- floor(n_samp / 2L) + 1L
     freqs      <- .rfft_freqs(n_samp, sr)
-    dpss         <- .compute_dpss(n_samp, time_bandwidth, n_tapers)
-    tapers       <- dpss$tapers
-    eigvals      <- dpss$eigenvalues
+    mt           <- .mtaper_windows(n_samp, time_bandwidth, n_tapers, low_bias)
+    tapers       <- mt$tapers
+    weights      <- mt$weights
     n_tapers_req <- n_tapers
-    if (low_bias) {
-      keep <- eigvals >= 0.9
-      if (!any(keep)) {
-        warning("low_bias = TRUE removed all tapers; retaining the best one.",
-                call. = FALSE)
-        keep[which.max(eigvals)] <- TRUE
-      }
-      tapers   <- tapers[, keep, drop = FALSE]
-      eigvals  <- eigvals[keep]
-      n_tapers <- sum(keep)
-    }
+    n_tapers     <- ncol(tapers)
     bad_ch <- .find_bad_channels(data_arr, chan_names)
     if (length(bad_ch) > 0L) data_arr[bad_ch, , ] <- 0.0
 
@@ -1552,7 +1507,7 @@ eeg_multitaper <- function(input_obj,
         for (i in seq_len(n_ch)) {
           seg <- data_arr[i, , ep]
           if (remove_dc) seg <- seg - mean(seg)
-          epoch_pwr[i, , ep] <- .mtaper_psd(seg, sr, tapers)
+          epoch_pwr[i, , ep] <- .mtaper_psd(seg, sr, tapers, weights)
         }
       }
       
@@ -1566,7 +1521,7 @@ eeg_multitaper <- function(input_obj,
       for (i in seq_len(n_ch)) {
         sig <- avg_data[i, ]
         if (remove_dc) sig <- sig - mean(sig)
-        psd_mat[i, ] <- .mtaper_psd(sig, sr, tapers)
+        psd_mat[i, ] <- .mtaper_psd(sig, sr, tapers, weights)
       }
       epoch_pwr <- NULL
     }
@@ -1615,21 +1570,11 @@ eeg_multitaper <- function(input_obj,
     n_samp     <- ncol(input_obj$evoked[[1L]])
     n_half     <- floor(n_samp / 2L) + 1L
     freqs      <- .rfft_freqs(n_samp, sr)
-    dpss         <- .compute_dpss(n_samp, time_bandwidth, n_tapers)
-    tapers       <- dpss$tapers
-    eigvals      <- dpss$eigenvalues
+    mt           <- .mtaper_windows(n_samp, time_bandwidth, n_tapers, low_bias)
+    tapers       <- mt$tapers
+    weights      <- mt$weights
     n_tapers_req <- n_tapers
-    if (low_bias) {
-      keep <- eigvals >= 0.9
-      if (!any(keep)) {
-        warning("low_bias = TRUE removed all tapers; retaining the best one.",
-                call. = FALSE)
-        keep[which.max(eigvals)] <- TRUE
-      }
-      tapers   <- tapers[, keep, drop = FALSE]
-      eigvals  <- eigvals[keep]
-      n_tapers <- sum(keep)
-    }
+    n_tapers     <- ncol(tapers)
 
     if (verbose) {
       cat("\n", strrep("=", 60), "\n", sep = "")
@@ -1655,7 +1600,7 @@ eeg_multitaper <- function(input_obj,
       for (i in seq_len(n_ch)) {
         sig <- cond_data[i, ]
         if (remove_dc) sig <- sig - mean(sig)
-        psd_c[i, ] <- .mtaper_psd(sig, sr, tapers)
+        psd_c[i, ] <- .mtaper_psd(sig, sr, tapers, weights)
       }
 
       if (length(bad_ch_cond) > 0L) psd_c[bad_ch_cond, ] <- NA_real_

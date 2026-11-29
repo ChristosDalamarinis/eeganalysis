@@ -62,7 +62,7 @@
 #'   Multitaper-specific fields:
 #'   $time_bandwidth - time-bandwidth product NW
 #'   $n_tapers       - number of tapers actually used (after low_bias filtering)
-#'   $segment_length - segment length in seconds (eeg input only)
+#'   $segment_length - segment length in seconds actually used (eeg input only)
 #'   $overlap        - fractional overlap between segments (eeg input only)
 #'   $n_segments     - number of segments used (eeg input only)
 #'
@@ -1269,6 +1269,22 @@ eeg_psd_welch <- function(input_obj,
 #' is computed per segment then averaged. For 'eeg_epochs' input multitaper
 #' PSD is computed on the full epoch (no segmentation).
 #'
+#' For 'eeg' input the result depends on \code{segment_length}. Short
+#' segments (the default, 2 s) give a steady spectrum: W = NW / 2 s = 2 Hz,
+#' a frequency point every 0.5 Hz, and the average over many segments changes
+#' little from one recording to the next. But a peak narrower than about 2W
+#' comes out lower and wider than it really is (in a test with an alpha peak
+#' 2 Hz wide, the value at the top of the peak was about 40 percent too low).
+#' Setting \code{segment_length} to the length of the recording (or any
+#' larger value) uses one set of tapers over the whole recording, as some
+#' other software does by default: W is then NW divided by the length of the
+#' recording (0.067 Hz for 60 s), and peaks keep their real height on
+#' average, but every value is much noisier (with 7 tapers it jumps by about
+#' 40 percent from one frequency to the next). Power added up over a
+#' frequency band differs much less between the two (by about 7 percent for
+#' 8-12 Hz in the same test). \code{$segment_length} in the result is the
+#' length that was actually used.
+#'
 #' The result is a power spectral density in uV^2 per Hz, the same unit as
 #' \code{\link{eeg_psd_welch}}: adding it up over all frequencies (each value
 #' times the frequency step) gives back the power of the signal (the mean of
@@ -1289,7 +1305,9 @@ eeg_psd_welch <- function(input_obj,
 #'   warning: the tapers after that keep less than a third of their energy
 #'   inside the half-bandwidth.
 #' @param segment_length Numeric. Segment length in seconds for 'eeg' input
-#'   (default: 2.0). Ignored for 'eeg_epochs' and 'eeg_evoked'.
+#'   (default: 2.0). Ignored for 'eeg_epochs' and 'eeg_evoked'. A value as
+#'   long as the recording, or longer, makes the whole recording one segment
+#'   (see Details).
 #' @param overlap        Numeric in [0, 1). Fractional overlap between segments
 #'   for 'eeg' input (default: 0.5). Ignored for epochs/evoked.
 #' @param per_epoch      Logical. For 'eeg_epochs': compute multitaper PSD per
@@ -1393,6 +1411,9 @@ eeg_multitaper <- function(input_obj,
     n_tp       <- ncol(data_mat)
     
     win_samp <- min(round(segment_length * sr), n_tp)
+    # Report the length actually used: the whole recording when it is shorter
+    # than the segment length that was asked for
+    segment_length <- win_samp / sr
     step     <- max(1L, round(win_samp * (1 - overlap)))
     starts   <- seq(1L, n_tp - win_samp + 1L, by = step)
     n_half   <- floor(win_samp / 2L) + 1L

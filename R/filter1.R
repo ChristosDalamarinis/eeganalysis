@@ -2221,17 +2221,16 @@
 #           Slepian windows, computed with a small solver in plain R (no
 #           extra package is needed).
 #
-# NOTE ON .compute_dpss() IN fourier.R
-#   The package already has a function for Slepian windows, .compute_dpss(),
-#   used by eeg_multitaper(). It builds the whole n x n matrix and takes a
-#   dense eigen() of it, which is fine for a short epoch (its help says up to
-#   about 4096 samples) but takes minutes for a piece of 5120 samples (10 s at
-#   512 Hz) and needs 200 MB. It also cuts a symmetric window of n points, while
-#   the usual window for spectra is the periodic one (n + 1 symmetric points
-#   without the last), which is what the numbers of the reference
-#   implementation need. .dpss_tapers() below therefore does not use it: it finds
-#   the eigenvalues with a Sturm search and builds the eigenvectors with a
-#   recurrence, both in O(n) per step, so a 5120-sample window takes 0.5 s.
+# NOTE ON THE SLEPIAN WINDOWS (ALSO USED BY eeg_multitaper() IN fourier.R)
+#   .dpss_tapers() below is the package's only function for Slepian windows:
+#   eeg_multitaper() uses it too, with ratios = TRUE for its taper weights.
+#   It does not build the whole n x n matrix and take a dense eigen() of it,
+#   which takes minutes for a piece of 5120 samples (10 s at 512 Hz) and needs
+#   200 MB: it finds the eigenvalues with a Sturm search and builds the
+#   eigenvectors with a recurrence, both in O(n) per step, so a 5120-sample
+#   window takes 0.5 s. It cuts the periodic window (n + 1 symmetric points
+#   without the last), the usual window for spectra, which is what the numbers
+#   of the reference implementation need.
 
 
 #' Count the eigenvalues of a tridiagonal matrix below some values
@@ -2315,17 +2314,24 @@
 #' the usual convention: even orders have a positive sum, odd orders start
 #' with a positive lobe.
 #'
-#' The package has an older function for Slepian windows,
-#' \code{.compute_dpss()} (used by \code{eeg_multitaper()}). It takes a dense
-#' eigen-decomposition of the full matrix, which is fine for short epochs
-#' (up to about 4096 samples) but far too slow for the pieces used here, and
-#' it cuts a symmetric window of \code{N} points instead of the periodic one.
+#' With \code{ratios = TRUE} the function also returns the concentration ratio
+#' of every window: the share of its energy that lies inside the band
+#' (between 0 and 1; the closer to 1, the less the window leaks). It is
+#' computed for the full window of \code{N + 1} points, from the
+#' autocorrelation of the window (Percival and Walden, 1993, p. 390): the sum
+#' over all lags of the autocorrelation times \code{sin(2 * pi * W * lag) /
+#' (pi * lag)}, with \code{2 * W} at lag 0, where \code{W = half_nbw / (N + 1)}.
+#' \code{eeg_multitaper()} uses the ratios as the weights of its tapers.
 #'
 #' @param N        Integer. Window length in samples.
 #' @param half_nbw Numeric. Time-bandwidth product NW: the bandwidth in Hz times
 #'   \code{N} divided by twice the sampling rate.
 #' @param K        Integer. Number of windows (orders 0 to \code{K - 1}).
-#' @return A \code{K} by \code{N} matrix, one window per row.
+#' @param ratios   Logical. Also return the concentration ratios (default
+#'   FALSE).
+#' @return With \code{ratios = FALSE}: a \code{K} by \code{N} matrix, one window
+#'   per row. With \code{ratios = TRUE}: a list with that matrix as
+#'   \code{tapers} and the \code{K} concentration ratios as \code{ratios}.
 #' @references
 #' Slepian, D. (1978). Prolate spheroidal wave functions, Fourier analysis, and
 #' uncertainty V. Bell System Technical Journal, 57, 1371-1430.
@@ -2333,7 +2339,7 @@
 #' Percival, D. B., & Walden, A. T. (1993). Spectral Analysis for Physical
 #' Applications. Cambridge University Press.
 #' @keywords internal
-.dpss_tapers <- function(N, half_nbw, K) {
+.dpss_tapers <- function(N, half_nbw, K, ratios = FALSE) {
   M <- N + 1L
   W <- half_nbw / M
   i <- 0:(M - 1L)
@@ -2364,7 +2370,20 @@
       if (first < 0) V[, k] <- -V[, k]
     }
   }
-  t(V[seq_len(N), , drop = FALSE])
+  tapers <- t(V[seq_len(N), , drop = FALSE])
+  if (!ratios) return(tapers)
+
+  # Concentration ratio of each full window (all M = N + 1 points): its
+  # autocorrelation at lags 0 .. M - 1 (through the FFT, zero-padded so the
+  # lags do not wrap around), times the band kernel; every lag except 0 counts
+  # twice, once for +lag and once for -lag.
+  L   <- stats::nextn(2L * M - 1L)
+  pad <- rbind(V, matrix(0, L - M, K))
+  acf <- Re(stats::mvfft(Mod(stats::mvfft(pad))^2, inverse = TRUE)) / L
+  acf <- acf[seq_len(M), , drop = FALSE]
+  lag <- seq_len(M - 1L)
+  kernel <- c(2 * W, 2 * sin(2 * pi * W * lag) / (pi * lag))
+  list(tapers = tapers, ratios = colSums(acf * kernel))
 }
 
 #' Piece length of the spectrum-fit method, in samples

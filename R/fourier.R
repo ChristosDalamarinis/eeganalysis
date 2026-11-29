@@ -22,7 +22,7 @@
 #'                      Spheroidal Sequences (DPSS / Slepian tapers). Provides
 #'                      an optimal bias-variance trade-off via multiple
 #'                      orthogonal tapers. Low-bias mode (default) retains only
-#'                      tapers with spectral concentration eigenvalue >= 0.9.
+#'                      tapers with a spectral concentration ratio above 0.9.
 #'                      Supports fmin/fmax trimming and DC removal.
 #'                      Output in uV^2/Hz.
 #'
@@ -230,13 +230,13 @@
 #' taper comes with its concentration ratio, the share of its energy that lies
 #' inside the half-bandwidth (between 0 and 1). The ratios are the weights
 #' with which \code{.mtaper_psd()} averages the spectra of the tapered copies.
-#' With \code{low_bias = TRUE}, tapers with a ratio below 0.9 are dropped (if
-#' that would drop all of them, the best one is kept, with a warning).
+#' With \code{low_bias = TRUE}, tapers with a ratio of 0.9 or less are dropped
+#' (if that would drop all of them, the best one is kept, with a warning).
 #'
 #' @param n        Integer. Segment length in samples.
 #' @param nw       Numeric. Time-bandwidth product NW.
 #' @param k        Integer. Number of tapers requested.
-#' @param low_bias Logical. Drop the tapers with a ratio below 0.9.
+#' @param low_bias Logical. Drop the tapers with a ratio of 0.9 or less.
 #' @return A list with \code{tapers} (numeric matrix \[n x k], one taper per
 #'   column) and \code{weights} (numeric, length k, the ratios of those
 #'   tapers).
@@ -252,7 +252,7 @@
   tapers  <- t(dp$tapers)
   weights <- dp$ratios
   if (low_bias) {
-    keep <- weights >= 0.9
+    keep <- weights > 0.9
     if (!any(keep)) {
       warning("low_bias = TRUE removed all tapers; retaining the best one.",
               call. = FALSE)
@@ -1257,7 +1257,7 @@ eeg_psd_welch <- function(input_obj,
 #'
 #' The key parameter is \code{time_bandwidth} (NW): larger values give more
 #' spectral smoothing but coarser frequency resolution. For EEG, NW = 4
-#' (with k = 7 tapers) is a common default. The spectral half-bandwidth is
+#' (7 tapers used) is a common default. The spectral half-bandwidth is
 #' W = NW * Fs / n Hz, where n is the number of samples in one segment (or
 #' epoch): W is NW divided by the segment length in seconds. A wave at
 #' frequency f is spread over f - W to f + W, so frequencies closer together
@@ -1280,9 +1280,14 @@ eeg_psd_welch <- function(input_obj,
 #' @param time_bandwidth Numeric. Time-bandwidth product NW (default: 4).
 #'   Controls bias-variance trade-off. Larger values = more smoothing.
 #'   Typical EEG range: 2-8.
-#' @param n_tapers       Integer or NULL. Number of tapers. NULL (default)
-#'   uses 2 * time_bandwidth - 1, the maximum that maintains good spectral
-#'   concentration. Must be >= 1 and <= 2 * time_bandwidth - 1.
+#' @param n_tapers       Integer or NULL. Number of tapers to ask for. NULL
+#'   (default) asks for floor(2 * time_bandwidth) tapers, 8 for NW = 4. With
+#'   \code{low_bias = TRUE} (the default) the last of them is usually dropped,
+#'   because its ratio is about 0.7 (below 0.9), so NW = 4 uses 7 tapers; with
+#'   \code{low_bias = FALSE} all of them are used, each weighted by its ratio.
+#'   Must be >= 1. Asking for more than floor(2 * time_bandwidth) gives a
+#'   warning: the tapers after that keep less than a third of their energy
+#'   inside the half-bandwidth.
 #' @param segment_length Numeric. Segment length in seconds for 'eeg' input
 #'   (default: 2.0). Ignored for 'eeg_epochs' and 'eeg_evoked'.
 #' @param overlap        Numeric in [0, 1). Fractional overlap between segments
@@ -1298,7 +1303,7 @@ eeg_psd_welch <- function(input_obj,
 #'   before applying tapers on every analysis segment. Prevents DC energy from
 #'   leaking into adjacent low-frequency bins.
 #' @param low_bias       Logical. If TRUE (default), discard any DPSS taper
-#'   whose spectral concentration ratio is below 0.9. Higher-order tapers
+#'   whose spectral concentration ratio is 0.9 or less. Higher-order tapers
 #'   with low ratios leak energy from outside the target band, biasing the
 #'   PSD estimate. Keeping only well-concentrated tapers reduces bias at a small
 #'   variance cost (fewer tapers = slightly less averaging). The tapers that
@@ -1318,7 +1323,7 @@ eeg_psd_welch <- function(input_obj,
 #'
 #' @examples
 #' \dontrun{
-#'   # Default: NW = 4, k = 7 tapers
+#'   # Default: NW = 4, 8 tapers asked for, 7 used (low_bias = TRUE)
 #'   psd <- eeg_multitaper(eeg)
 #'
 #'   # More smoothing (wider half-bandwidth)
@@ -1356,8 +1361,10 @@ eeg_multitaper <- function(input_obj,
     stop("time_bandwidth must be a positive number (e.g. 4).", call. = FALSE)
   }
   
+  # Ask for floor(2 * NW) tapers; with low_bias = TRUE the last one is usually
+  # dropped again (its ratio is about 0.7)
   if (is.null(n_tapers)) {
-    n_tapers <- max(1L, floor(2 * time_bandwidth - 1))
+    n_tapers <- max(1L, floor(2 * time_bandwidth))
   }
   
   n_tapers <- as.integer(n_tapers)
@@ -1365,10 +1372,10 @@ eeg_multitaper <- function(input_obj,
     stop("n_tapers must be a positive integer.", call. = FALSE)
   }
   
-  max_tapers <- floor(2 * time_bandwidth - 1)
+  max_tapers <- max(1L, floor(2 * time_bandwidth))
   if (n_tapers > max_tapers) {
     warning("n_tapers (", n_tapers, ") exceeds the recommended maximum ",
-            "(2 * time_bandwidth - 1 = ", max_tapers, "). ",
+            "(floor(2 * time_bandwidth) = ", max_tapers, "). ",
             "Excess tapers have poor spectral concentration.", call. = FALSE)
   }
   
@@ -1408,7 +1415,7 @@ eeg_multitaper <- function(input_obj,
       cat("  Time-bandwidth NW: ", time_bandwidth, "\n")
       cat("  Tapers requested:  ", n_tapers_req, "\n")
       cat("  Tapers kept:       ", n_tapers,
-          if (low_bias) "(low_bias >= 0.9)" else "", "\n")
+          if (low_bias) "(low_bias: ratio > 0.9)" else "", "\n")
       cat("  Spectral half-bw:  +-", h_bw, "Hz\n")
       cat("  Segment length:    ", segment_length, "s (", win_samp, "samples)\n")
       cat("  Segments:          ", length(starts), "\n")
@@ -1494,7 +1501,7 @@ eeg_multitaper <- function(input_obj,
       cat("  Time-bandwidth NW: ", time_bandwidth, "\n")
       cat("  Tapers requested:  ", n_tapers_req, "\n")
       cat("  Tapers kept:       ", n_tapers,
-          if (low_bias) "(low_bias >= 0.9)" else "", "\n")
+          if (low_bias) "(low_bias: ratio > 0.9)" else "", "\n")
       cat("  Per epoch:         ", per_epoch, "\n")
       cat(strrep("=", 60), "\n\n")
     }
@@ -1585,7 +1592,7 @@ eeg_multitaper <- function(input_obj,
       cat("  Time-bandwidth NW: ", time_bandwidth, "\n")
       cat("  Tapers requested:  ", n_tapers_req, "\n")
       cat("  Tapers kept:       ", n_tapers,
-          if (low_bias) "(low_bias >= 0.9)" else "", "\n")
+          if (low_bias) "(low_bias: ratio > 0.9)" else "", "\n")
       cat(strrep("=", 60), "\n\n")
     }
     

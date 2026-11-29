@@ -26,6 +26,8 @@
 #   3. eeg_multitaper(): segments that are too short
 #   4. eeg_multitaper(): the default number of tapers, floor(2 * NW), as in
 #      the reference implementation
+#   5. eeg_multitaper() on 'eeg': one segment over the whole recording, and
+#      the segment length that is reported
 #
 # Author: Christos Dalamarinis
 # Date: Nov 2026
@@ -225,4 +227,48 @@ test_that("eeg_multitaper() warns only above floor(2 * NW) tapers", {
   expect_warning(eeg_multitaper(weights_epochs(200L), n_tapers = 9L,
                                 verbose = FALSE),
                  "floor[(]2 [*] time_bandwidth[)] = 8")
+})
+
+
+# ============================================================================
+# TEST SUITE 5: eeg_multitaper() on 'eeg' - one segment over the whole recording
+# ============================================================================
+
+# The test signal as a one-channel 'eeg' object (continuous recording)
+weights_eeg <- function(n) {
+  structure(list(data = matrix(weights_signal(n), nrow = 1L), channels = "Cz",
+                 sampling_rate = SR_W), class = "eeg")
+}
+
+# segment_length = the length of the recording (5 s, 1000 samples): one set of
+# tapers over the whole recording. Reference numbers: the multitaper PSD of
+# the reference implementation for the same 5 s in one piece (NW = 4, in
+# uV^2 per Hz). The frequency points are now 0.2 Hz apart.
+test_that("eeg_multitaper() with segment_length = recording length matches the whole-recording reference", {
+  ref <- c(1.3058457633927087, 161.39172448079557, 0.32521670677577197,
+           0.9168598746211181, 0.5865542307273427, 0.6169266161195859)
+  bins <- c(3, 10, 14, 23, 50, 99) * 5 + 1
+  spec <- eeg_multitaper(weights_eeg(1000L), segment_length = 5,
+                         verbose = FALSE)
+  expect_equal(length(spec$frequencies), 501L)
+  expect_equal(spec$frequencies[bins], c(3, 10, 14, 23, 50, 99))
+  expect_equal(unname(spec$power[1L, bins]), ref, tolerance = 1e-9)
+  expect_equal(spec$segment_length, 5)
+})
+
+# A segment_length longer than the recording also uses the whole recording,
+# and the result reports the 5 s that were used, not the 1000 s asked for.
+test_that("eeg_multitaper() reports the segment length that was actually used", {
+  whole <- eeg_multitaper(weights_eeg(1000L), segment_length = 5,
+                          verbose = FALSE)
+  long  <- eeg_multitaper(weights_eeg(1000L), segment_length = 1000,
+                          verbose = FALSE)
+  expect_equal(long$power, whole$power)
+  expect_equal(long$segment_length, 5)
+  expect_output(eeg_multitaper(weights_eeg(1000L), segment_length = 1000),
+                "Segment length: +5 s")
+
+  # The default 2 s on a 1 s recording: the whole 1 s is used
+  expect_equal(eeg_multitaper(weights_eeg(200L), verbose = FALSE)$segment_length,
+               1)
 })

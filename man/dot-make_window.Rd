@@ -53,7 +53,8 @@ Return object structure (eeg_spectrum):
 
 Core fields (all methods):
 $power         - matrix [channels x frequencies] or named list for evoked
-$amplitude     - sqrt(power)
+$amplitude     - sqrt(power) for Welch and multitaper; for eeg_fft the
+height of each wave in uV (power = amplitude^2 / 2)
 $phase         - phase angles in radians (eeg_fft only; NULL otherwise)
 $frequencies   - numeric vector of frequencies in Hz (trimmed to fmin/fmax)
 $channels      - character vector of channel names

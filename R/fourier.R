@@ -1284,8 +1284,11 @@ eeg_psd_welch <- function(input_obj,
 #' The key parameter is \code{time_bandwidth} (NW): larger values give more
 #' spectral smoothing but coarser frequency resolution. For EEG, NW = 4
 #' (with k = 7 tapers) is a common default. The spectral half-bandwidth is
-#' W = NW / (n * Fs) Hz, controlling the minimum resolvable frequency
-#' separation.
+#' W = NW * Fs / n Hz, where n is the number of samples in one segment (or
+#' epoch): W is NW divided by the segment length in seconds. A wave at
+#' frequency f is spread over f - W to f + W, so frequencies closer together
+#' than about 2W cannot be told apart. With NW = 4, a 2 s segment gives
+#' W = 2 Hz and a 1 s epoch gives W = 4 Hz.
 #'
 #' For 'eeg' input the signal is divided into segments of length
 #' \code{segment_length} seconds (with \code{overlap}) and multitaper PSD

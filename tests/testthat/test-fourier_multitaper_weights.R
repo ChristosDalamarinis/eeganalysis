@@ -24,6 +24,8 @@
 #   2. eeg_multitaper(): the weighted PSD against reference numbers, and
 #      low_bias dropping the poorly concentrated 8th window
 #   3. eeg_multitaper(): segments that are too short
+#   4. eeg_multitaper(): the default number of tapers, floor(2 * NW), as in
+#      the reference implementation
 #
 # Author: Christos Dalamarinis
 # Date: Nov 2026
@@ -169,4 +171,58 @@ test_that("eeg_multitaper() stops with a clear message when segments are too sho
                               verbose = FALSE),
                "at least 4 samples")
   expect_no_error(eeg_multitaper(weights_epochs(8L), verbose = FALSE))
+})
+
+
+# ============================================================================
+# TEST SUITE 4: eeg_multitaper() - the default number of tapers
+# ============================================================================
+
+# By default eeg_multitaper() asks for floor(2 * NW) tapers, as the reference
+# implementation does (it used to ask for floor(2 * NW - 1), one fewer). With
+# low_bias = FALSE all of them are used, so the 8th taper of NW = 4 (ratio
+# about 0.70) is now in the average without asking for it.
+test_that("eeg_multitaper() asks for floor(2 * NW) tapers by default (low_bias = FALSE)", {
+  ref_nw4 <- c(2.541384167848102, 32.38392621734332, 12.482985042323499,
+               2.2418145524284783, 2.172084941117447, 1.3145767990679704)
+  spec <- eeg_multitaper(weights_epochs(200L), low_bias = FALSE,
+                         per_epoch = TRUE, verbose = FALSE)
+  expect_equal(spec$n_tapers, 8L)
+  expect_equal(unname(spec$power[1L, CHECK_BINS]), ref_nw4, tolerance = 1e-9)
+
+  # NW = 2.5: floor(5) = 5 tapers (it used to be floor(4) = 4)
+  ref_nw25 <- c(1.668421537587152, 49.90496471755405, 2.6338296135609305,
+                1.8154032485753708, 2.131107885206318, 1.1832608572922927)
+  spec <- eeg_multitaper(weights_epochs(200L), time_bandwidth = 2.5,
+                         low_bias = FALSE, per_epoch = TRUE, verbose = FALSE)
+  expect_equal(spec$n_tapers, 5L)
+  expect_equal(unname(spec$power[1L, CHECK_BINS]), ref_nw25, tolerance = 1e-9)
+})
+
+# NW = 1.25 with 200 samples: the two ratios are 0.995 and 0.903. The second
+# taper is above 0.9, so low_bias = TRUE keeps it. Before, only
+# floor(2 * 1.25 - 1) = 1 taper was asked for, so the second one was missing.
+test_that("eeg_multitaper() keeps the second taper of NW = 1.25 (ratio 0.903)", {
+  ref <- c(0.8758075747026318, 97.18876863739992, 1.3236692936545937,
+           1.4694406974241772, 1.210828734223259, 0.5380936987759433)
+  spec <- eeg_multitaper(weights_epochs(200L), time_bandwidth = 1.25,
+                         per_epoch = TRUE, verbose = FALSE)
+  expect_equal(spec$n_tapers, 2L)
+  expect_equal(unname(spec$power[1L, CHECK_BINS]), ref, tolerance = 1e-9)
+
+  # low_bias = FALSE: still floor(2.5) = 2 tapers (not 3), the same numbers
+  spec <- eeg_multitaper(weights_epochs(200L), time_bandwidth = 1.25,
+                         low_bias = FALSE, per_epoch = TRUE, verbose = FALSE)
+  expect_equal(spec$n_tapers, 2L)
+  expect_equal(unname(spec$power[1L, CHECK_BINS]), ref, tolerance = 1e-9)
+})
+
+# floor(2 * NW) tapers is now the limit for the warning: asking for 8 with
+# NW = 4 is fine, asking for 9 warns.
+test_that("eeg_multitaper() warns only above floor(2 * NW) tapers", {
+  expect_no_warning(eeg_multitaper(weights_epochs(200L), n_tapers = 8L,
+                                   verbose = FALSE))
+  expect_warning(eeg_multitaper(weights_epochs(200L), n_tapers = 9L,
+                                verbose = FALSE),
+                 "floor[(]2 [*] time_bandwidth[)] = 8")
 })

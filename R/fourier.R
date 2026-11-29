@@ -39,7 +39,8 @@
 #'
 #'   Core fields (all methods):
 #'   $power         - matrix \[channels x frequencies] or named list for evoked
-#'   $amplitude     - sqrt(power)
+#'   $amplitude     - sqrt(power) for Welch and multitaper; for eeg_fft the
+#'                    height of each wave in uV (power = amplitude^2 / 2)
 #'   $phase         - phase angles in radians (eeg_fft only; NULL otherwise)
 #'   $frequencies   - numeric vector of frequencies in Hz (trimmed to fmin/fmax)
 #'   $channels      - character vector of channel names
@@ -180,44 +181,68 @@
 
 #' Compute one-sided FFT amplitude, power, and phase for a single channel
 #'
-#' The amplitude spectrum is corrected for the one-sided representation
-#' (all bins except DC and Nyquist are doubled) and normalised by n_fft,
-#' yielding peak amplitudes in the same units as the input signal (uV).
-#' Power = amplitude^2.  Phase = Arg(FFT).
+#' The steps, in this order: keep the samples that are used (the first
+#' \code{n_fft} if the signal is longer), remove their mean if asked, multiply
+#' them by the window, add zeros up to \code{n_fft} if the signal is shorter,
+#' and take the FFT. The window is made for the samples that are used, so
+#' cutting never leaves half a window, and the zeros come after the window.
 #'
-#' @param x     Numeric vector. Signal (already windowed if desired).
-#' @param sr    Numeric. Sampling rate in Hz.
-#' @param n_fft Integer. FFT length (zero-pads or truncates x to this length).
+#' Amplitude: |X| divided by the sum of the window over the real samples (not
+#' by \code{n_fft}), doubled on every bin that has a mirror twin in the dropped
+#' half. So neither the window nor the added zeros make a wave smaller: a sine
+#' of amplitude A (uV) that falls on a bin reads A with any window and any
+#' \code{n_fft}.
+#'
+#' Power: the mean square of each wave, |X|^2 divided by the square of the sum
+#' of the window, doubled on the same bins (the "spectrum" scaling of SciPy's
+#' periodogram). A sine of amplitude A has power A^2 / 2, its variance; the
+#' bin at 0 Hz and, for an even \code{n_fft}, the top bin have no twin, and
+#' there power = amplitude^2. With no window and no zeros added, the power
+#' added up over all bins equals the mean square of the signal.
+#'
+#' Phase = Arg(FFT).
+#'
+#' @param x         Numeric vector. Signal, not windowed.
+#' @param sr        Numeric. Sampling rate in Hz.
+#' @param n_fft     Integer. FFT length. A longer signal is cut to its first
+#'   \code{n_fft} samples before the window; a shorter one gets zeros added
+#'   after the window.
+#' @param window    Character. "hann", "hamming", "blackman" or "none"
+#'   (default), see \code{.make_window()}.
+#' @param remove_dc Logical. Subtract the mean of the samples that are used,
+#'   before the window (default FALSE).
 #' @return Named list: power, amplitude, phase (all length floor(n_fft/2)+1),
 #'         and freqs (frequency vector in Hz).
 #' @keywords internal
-.fft_one_sided <- function(x, sr, n_fft) {
+.fft_one_sided <- function(x, sr, n_fft, window = "none", remove_dc = FALSE) {
+  # 1. The samples that are used: cut first, so that the window fits them
+  if (n_fft < length(x)) x <- x[seq_len(n_fft)]
   n <- length(x)
-  
-  # Zero-pad or truncate to n_fft
-  if (n_fft > n) {
-    x <- c(x, rep(0.0, n_fft - n))
-  } else if (n_fft < n) {
-    x <- x[seq_len(n_fft)]
-  }
-  
+  if (remove_dc) x <- x - mean(x)
+
+  # 2. Window the real samples, 3. then add the zeros
+  w <- .make_window(n, window)
+  x <- x * w
+  if (n_fft > n) x <- c(x, rep(0.0, n_fft - n))
+
   X      <- fft(x)
   n_half <- floor(n_fft / 2L) + 1L
   X_os   <- X[seq_len(n_half)]
-  
-  # Amplitude: normalise by n_fft, then double every bin that has a mirror
-  # twin in the dropped half (one-sided correction)
-  amp      <- Mod(X_os) / n_fft
+
+  # 4. Divide by the sum of the window over the real samples (n with no
+  # window), then double every bin that has a mirror twin in the dropped half
+  sum_w    <- sum(w)
   dbl      <- .mirror_bins(n_fft)
+  amp      <- Mod(X_os) / sum_w
   amp[dbl] <- 2.0 * amp[dbl]
-  
-  freqs <- .rfft_freqs(n_fft, sr)
-  
+  pwr      <- Mod(X_os)^2 / sum_w^2
+  pwr[dbl] <- 2.0 * pwr[dbl]
+
   list(
-    power     = amp^2,
+    power     = pwr,
     amplitude = amp,
     phase     = Arg(X_os),
-    freqs     = freqs
+    freqs     = .rfft_freqs(n_fft, sr)
   )
 }
 
@@ -381,15 +406,34 @@
 #' }
 #' For 'eeg_evoked' input one spectrum is computed per condition.
 #'
+#' Units. \code{$amplitude} is the height (peak value) of each wave in uV: a
+#' 5 uV sine that falls on a frequency point reads 5 uV with every window and
+#' every \code{n_fft}, because the spectrum is divided by the sum of the
+#' window over the real samples (not by \code{n_fft}). A sine that falls
+#' between two frequency points reads less (down to 4.24 uV with "hann" when
+#' it is exactly halfway). \code{$power} is the mean square of each wave in
+#' uV^2, the "spectrum" scaling of SciPy's periodogram: a sine of amplitude A
+#' has power A^2 / 2 (12.5 uV^2 for 5 uV), which is its variance; at 0 Hz,
+#' and at the top frequency when \code{n_fft} is even, power is
+#' amplitude^2. With \code{window = "none"} and no zeros added, the power
+#' added up over all frequencies equals the variance of the signal. With a
+#' window it adds up to more for noise (about 1.5 times with "hann"),
+#' because the correction is made for the height of single waves; for the
+#' power in frequency bands use \code{\link{eeg_psd_welch}} or
+#' \code{\link{eeg_multitaper}}.
+#'
 #' @param input_obj An object of class 'eeg', 'eeg_epochs', or 'eeg_evoked'.
 #' @param n_fft     Integer or NULL. FFT length. NULL (default) uses the signal
-#'                  length. Values > signal length zero-pad (interpolates the
-#'                  spectrum). Values < signal length truncate.
+#'                  length. A larger value adds zeros after the window: the
+#'                  frequency points come closer together, and the height of a
+#'                  wave does not change. A smaller value uses only the first
+#'                  \code{n_fft} samples, and the window is made for those.
 #' @param window    Character. Spectral window: "hann" (default), "hamming",
 #'                  "blackman", or "none". Windowing reduces spectral leakage
 #'                  at the cost of frequency resolution. Use "none" only when
 #'                  the signal length is an exact multiple of the frequency of
-#'                  interest.
+#'                  interest. The amplitudes are corrected for the window (see
+#'                  Details).
 #' @param per_epoch Logical. Only relevant for 'eeg_epochs' input. If TRUE,
 #'                  compute FFT per epoch and store results in $epoch_power.
 #'                  Default: FALSE.
@@ -398,9 +442,10 @@
 #' @param fmax      Numeric or NULL. Upper frequency bound in Hz. NULL
 #'                  (default) retains all frequencies up to the Nyquist limit.
 #'                  Values above Nyquist are clamped with a warning.
-#' @param remove_dc Logical. If TRUE (default), subtract the channel mean
-#'                  before applying the window. This prevents DC energy from
-#'                  leaking into adjacent low-frequency bins.
+#' @param remove_dc Logical. If TRUE (default), subtract the mean of the
+#'                  samples that are used before applying the window. This
+#'                  prevents DC energy from leaking into adjacent
+#'                  low-frequency bins.
 #' @param verbose   Logical. Print a processing summary. Default: TRUE.
 #'
 #' @return An object of class 'eeg_spectrum'. See module header for full field
@@ -457,7 +502,6 @@ eeg_fft <- function(input_obj,
     n_fft_use  <- if (is.null(n_fft)) n_tp else as.integer(n_fft)
     n_half     <- floor(n_fft_use / 2L) + 1L
     freqs      <- .rfft_freqs(n_fft_use, sr)
-    win_vec <- .make_window(n_tp, window)
     bad_ch  <- .find_bad_channels(data_mat, chan_names)
     if (length(bad_ch) > 0L) data_mat[bad_ch, ] <- 0.0
 
@@ -481,9 +525,8 @@ eeg_fft <- function(input_obj,
                         dimnames = list(chan_names, NULL))
     
     for (i in seq_len(n_ch)) {
-      sig <- data_mat[i, ]
-      if (remove_dc) sig <- sig - mean(sig)
-      res              <- .fft_one_sided(sig * win_vec, sr, n_fft_use)
+      res              <- .fft_one_sided(data_mat[i, ], sr, n_fft_use,
+                                         window, remove_dc)
       pwr_mat[i, ]   <- res$power
       amp_mat[i, ]   <- res$amplitude
       phase_mat[i, ] <- res$phase
@@ -538,7 +581,6 @@ eeg_fft <- function(input_obj,
     n_fft_use  <- if (is.null(n_fft)) n_samp else as.integer(n_fft)
     n_half     <- floor(n_fft_use / 2L) + 1L
     freqs      <- .rfft_freqs(n_fft_use, sr)
-    win_vec <- .make_window(n_samp, window)
     bad_ch  <- .find_bad_channels(data_arr, chan_names)
     if (length(bad_ch) > 0L) data_arr[bad_ch, , ] <- 0.0
 
@@ -565,9 +607,8 @@ eeg_fft <- function(input_obj,
       
       for (ep in seq_len(n_ep)) {
         for (i in seq_len(n_ch)) {
-          sig <- data_arr[i, , ep]
-          if (remove_dc) sig <- sig - mean(sig)
-          res                    <- .fft_one_sided(sig * win_vec, sr, n_fft_use)
+          res                    <- .fft_one_sided(data_arr[i, , ep], sr,
+                                                   n_fft_use, window, remove_dc)
           epoch_pwr[i, , ep]   <- res$power
           epoch_amp[i, , ep]   <- res$amplitude
           epoch_phase[i, , ep] <- res$phase
@@ -590,9 +631,8 @@ eeg_fft <- function(input_obj,
                           dimnames = list(chan_names, NULL))
       
       for (i in seq_len(n_ch)) {
-        sig <- avg_data[i, ]
-        if (remove_dc) sig <- sig - mean(sig)
-        res              <- .fft_one_sided(sig * win_vec, sr, n_fft_use)
+        res              <- .fft_one_sided(avg_data[i, ], sr, n_fft_use,
+                                           window, remove_dc)
         pwr_mat[i, ]   <- res$power
         amp_mat[i, ]   <- res$amplitude
         phase_mat[i, ] <- res$phase
@@ -653,8 +693,7 @@ eeg_fft <- function(input_obj,
     n_fft_use  <- if (is.null(n_fft)) n_samp else as.integer(n_fft)
     n_half     <- floor(n_fft_use / 2L) + 1L
     freqs      <- .rfft_freqs(n_fft_use, sr)
-    win_vec    <- .make_window(n_samp, window)
-    
+
     if (verbose) {
       cat("\n", strrep("=", 60), "\n", sep = "")
       cat("FFT Spectral Analysis  [eeg_evoked]\n")
@@ -684,9 +723,8 @@ eeg_fft <- function(input_obj,
                         dimnames = list(chan_names, NULL))
 
       for (i in seq_len(n_ch)) {
-        sig <- cond_data[i, ]
-        if (remove_dc) sig <- sig - mean(sig)
-        res            <- .fft_one_sided(sig * win_vec, sr, n_fft_use)
+        res            <- .fft_one_sided(cond_data[i, ], sr, n_fft_use,
+                                         window, remove_dc)
         pwr_c[i, ]   <- res$power
         amp_c[i, ]   <- res$amplitude
         phase_c[i, ] <- res$phase

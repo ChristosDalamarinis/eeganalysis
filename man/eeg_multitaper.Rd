@@ -25,9 +25,14 @@ eeg_multitaper(
 Controls bias-variance trade-off. Larger values = more smoothing.
 Typical EEG range: 2-8.}
 
-\item{n_tapers}{Integer or NULL. Number of tapers. NULL (default)
-uses 2 * time_bandwidth - 1, the maximum that maintains good spectral
-concentration. Must be >= 1 and <= 2 * time_bandwidth - 1.}
+\item{n_tapers}{Integer or NULL. Number of tapers to ask for. NULL
+(default) asks for floor(2 * time_bandwidth) tapers, 8 for NW = 4. With
+\code{low_bias = TRUE} (the default) the last of them is usually dropped,
+because its ratio is about 0.7 (below 0.9), so NW = 4 uses 7 tapers; with
+\code{low_bias = FALSE} all of them are used, each weighted by its ratio.
+Must be >= 1. Asking for more than floor(2 * time_bandwidth) gives a
+warning: the tapers after that keep less than a third of their energy
+inside the half-bandwidth.}
 
 \item{segment_length}{Numeric. Segment length in seconds for 'eeg' input
 (default: 2.0). Ignored for 'eeg_epochs' and 'eeg_evoked'.}
@@ -50,7 +55,7 @@ before applying tapers on every analysis segment. Prevents DC energy from
 leaking into adjacent low-frequency bins.}
 
 \item{low_bias}{Logical. If TRUE (default), discard any DPSS taper
-whose spectral concentration ratio is below 0.9. Higher-order tapers
+whose spectral concentration ratio is 0.9 or less. Higher-order tapers
 with low ratios leak energy from outside the target band, biasing the
 PSD estimate. Keeping only well-concentrated tapers reduces bias at a small
 variance cost (fewer tapers = slightly less averaging). The tapers that
@@ -84,7 +89,7 @@ counts about 6 percent less than the first.
 
 The key parameter is \code{time_bandwidth} (NW): larger values give more
 spectral smoothing but coarser frequency resolution. For EEG, NW = 4
-(with k = 7 tapers) is a common default. The spectral half-bandwidth is
+(7 tapers used) is a common default. The spectral half-bandwidth is
 W = NW * Fs / n Hz, where n is the number of samples in one segment (or
 epoch): W is NW divided by the segment length in seconds. A wave at
 frequency f is spread over f - W to f + W, so frequencies closer together
@@ -105,7 +110,7 @@ adds up to 200 uV^2 at any sampling rate.
 }
 \examples{
 \dontrun{
-  # Default: NW = 4, k = 7 tapers
+  # Default: NW = 4, 8 tapers asked for, 7 used (low_bias = TRUE)
   psd <- eeg_multitaper(eeg)
 
   # More smoothing (wider half-bandwidth)

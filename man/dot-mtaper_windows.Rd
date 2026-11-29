@@ -13,7 +13,7 @@
 
 \item{k}{Integer. Number of tapers requested.}
 
-\item{low_bias}{Logical. Drop the tapers with a ratio below 0.9.}
+\item{low_bias}{Logical. Drop the tapers with a ratio of 0.9 or less.}
 }
 \value{
 A list with \code{tapers} (numeric matrix [n x k], one taper per
@@ -27,7 +27,7 @@ symmetric window of \code{n + 1} points with its last point dropped. Each
 taper comes with its concentration ratio, the share of its energy that lies
 inside the half-bandwidth (between 0 and 1). The ratios are the weights
 with which \code{.mtaper_psd()} averages the spectra of the tapered copies.
-With \code{low_bias = TRUE}, tapers with a ratio below 0.9 are dropped (if
-that would drop all of them, the best one is kept, with a warning).
+With \code{low_bias = TRUE}, tapers with a ratio of 0.9 or less are dropped
+(if that would drop all of them, the best one is kept, with a warning).
 }
 \keyword{internal}

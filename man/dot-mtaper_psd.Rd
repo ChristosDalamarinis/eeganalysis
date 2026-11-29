@@ -4,19 +4,23 @@
 \alias{.mtaper_psd}
 \title{Apply pre-computed DPSS tapers to a signal and return multitaper PSD}
 \usage{
-.mtaper_psd(x, sr, tapers)
+.mtaper_psd(x, sr, tapers, weights = rep(1, ncol(tapers)))
 }
 \arguments{
 \item{x}{Numeric vector of length n (must match nrow of tapers).}
 
 \item{sr}{Numeric. Sampling rate in Hz.}
 
-\item{tapers}{Numeric matrix [n x k] from .compute_dpss().}
+\item{tapers}{Numeric matrix [n x k] from .mtaper_windows().}
+
+\item{weights}{Numeric vector of length k: the weight of each taper (its
+concentration ratio, from .mtaper_windows()). Default: all equal.}
 }
 \value{
 Numeric vector of PSD estimates (uV^2/Hz), length floor(n/2)+1.
 }
 \description{
-Apply pre-computed DPSS tapers to a signal and return multitaper PSD
+The spectra of the tapered copies are averaged with the given weights:
+taper j counts \code{weights[j] / sum(weights)}.
 }
 \keyword{internal}

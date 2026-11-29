@@ -19,14 +19,17 @@ eeg_fft(
 \item{input_obj}{An object of class 'eeg', 'eeg_epochs', or 'eeg_evoked'.}
 
 \item{n_fft}{Integer or NULL. FFT length. NULL (default) uses the signal
-length. Values > signal length zero-pad (interpolates the
-spectrum). Values < signal length truncate.}
+length. A larger value adds zeros after the window: the
+frequency points come closer together, and the height of a
+wave does not change. A smaller value uses only the first
+\code{n_fft} samples, and the window is made for those.}
 
 \item{window}{Character. Spectral window: "hann" (default), "hamming",
 "blackman", or "none". Windowing reduces spectral leakage
 at the cost of frequency resolution. Use "none" only when
 the signal length is an exact multiple of the frequency of
-interest.}
+interest. The amplitudes are corrected for the window (see
+Details).}
 
 \item{per_epoch}{Logical. Only relevant for 'eeg_epochs' input. If TRUE,
 compute FFT per epoch and store results in $epoch_power.
@@ -39,9 +42,10 @@ spectrum (default: 0). Must be >= 0 and less than fmax.}
 (default) retains all frequencies up to the Nyquist limit.
 Values above Nyquist are clamped with a warning.}
 
-\item{remove_dc}{Logical. If TRUE (default), subtract the channel mean
-before applying the window. This prevents DC energy from
-leaking into adjacent low-frequency bins.}
+\item{remove_dc}{Logical. If TRUE (default), subtract the mean of the
+samples that are used before applying the window. This
+prevents DC energy from leaking into adjacent
+low-frequency bins.}
 
 \item{verbose}{Logical. Print a processing summary. Default: TRUE.}
 }
@@ -66,6 +70,22 @@ stored in \code{$power} and individual epoch power in
 \code{$epoch_power} (3-D array).
 }
 For 'eeg_evoked' input one spectrum is computed per condition.
+
+Units. \code{$amplitude} is the height (peak value) of each wave in uV: a
+5 uV sine that falls on a frequency point reads 5 uV with every window and
+every \code{n_fft}, because the spectrum is divided by the sum of the
+window over the real samples (not by \code{n_fft}). A sine that falls
+between two frequency points reads less (down to 4.24 uV with "hann" when
+it is exactly halfway). \code{$power} is the mean square of each wave in
+uV^2, the "spectrum" scaling of SciPy's periodogram: a sine of amplitude A
+has power A^2 / 2 (12.5 uV^2 for 5 uV), which is its variance; at 0 Hz,
+and at the top frequency when \code{n_fft} is even, power is
+amplitude^2. With \code{window = "none"} and no zeros added, the power
+added up over all frequencies equals the variance of the signal. With a
+window it adds up to more for noise (about 1.5 times with "hann"),
+because the correction is made for the height of single waves; for the
+power in frequency bands use \code{\link{eeg_psd_welch}} or
+\code{\link{eeg_multitaper}}.
 }
 \examples{
 \dontrun{

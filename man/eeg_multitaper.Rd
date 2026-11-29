@@ -80,6 +80,13 @@ For 'eeg' input the signal is divided into segments of length
 \code{segment_length} seconds (with \code{overlap}) and multitaper PSD
 is computed per segment then averaged. For 'eeg_epochs' input multitaper
 PSD is computed on the full epoch (no segmentation).
+
+The result is a power spectral density in uV^2 per Hz, the same unit as
+\code{\link{eeg_psd_welch}}: adding it up over all frequencies (each value
+times the frequency step) gives back the power of the signal (the mean of
+its squared values, after removing its mean). For example, a 10 Hz sine
+wave of 20 uV has a power of 20^2 / 2 = 200 uV^2, and its multitaper PSD
+adds up to 200 uV^2 at any sampling rate.
 }
 \examples{
 \dontrun{

@@ -1292,6 +1292,13 @@ eeg_psd_welch <- function(input_obj,
 #' is computed per segment then averaged. For 'eeg_epochs' input multitaper
 #' PSD is computed on the full epoch (no segmentation).
 #'
+#' The result is a power spectral density in uV^2 per Hz, the same unit as
+#' \code{\link{eeg_psd_welch}}: adding it up over all frequencies (each value
+#' times the frequency step) gives back the power of the signal (the mean of
+#' its squared values, after removing its mean). For example, a 10 Hz sine
+#' wave of 20 uV has a power of 20^2 / 2 = 200 uV^2, and its multitaper PSD
+#' adds up to 200 uV^2 at any sampling rate.
+#'
 #' @param input_obj      An object of class 'eeg', 'eeg_epochs', or 'eeg_evoked'.
 #' @param time_bandwidth Numeric. Time-bandwidth product NW (default: 4).
 #'   Controls bias-variance trade-off. Larger values = more smoothing.

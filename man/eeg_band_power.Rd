@@ -11,6 +11,7 @@ eeg_band_power(
   method = c("welch", "fft", "multitaper"),
   relative = FALSE,
   verbose = TRUE,
+  measure = c("total", "average"),
   ...
 )
 }
@@ -27,11 +28,20 @@ Defaults to the five canonical EEG bands. Custom example:
 object: "welch" (default), "fft", or "multitaper". Ignored when
 \code{input_obj} is already an \code{eeg_spectrum}.}
 
-\item{relative}{Logical. If TRUE, return relative band power (each band
-divided by the sum of all requested bands). Default: FALSE (absolute
+\item{relative}{Logical. If TRUE, return relative band power (the total of
+each band divided by the sum of the totals of all requested bands).
+Works with \code{measure = "total"} only. Default: FALSE (absolute
 power in uV^2).}
 
 \item{verbose}{Logical. Print a band power summary table. Default: TRUE.}
+
+\item{measure}{Character. Which number to give for each band:
+"total" (default) - the total power in the band, in uV^2 (the area under
+the PSD between the band edges); "average" - the average height of the
+PSD at the frequency points strictly inside the band, in uV^2/Hz. See
+"Total or average" in Details. With "average", a band with no frequency
+point strictly inside it gives NA; with "total", a band needs at least
+two points inside it (edges included), otherwise NA.}
 
 \item{...}{Additional arguments passed to the underlying spectral
 function when \code{input_obj} is a raw EEG object (e.g. window_length).}
@@ -40,12 +50,17 @@ function when \code{input_obj} is a raw EEG object (e.g. window_length).}
 For 'eeg' and 'eeg_epochs' input (or an \code{eeg_spectrum} derived
 from them): a data frame with one row per channel and one column per band.
 For 'eeg_evoked' input: a named list of such data frames, one per condition.
+The numbers are in uV^2 with \code{measure = "total"}, in uV^2/Hz with
+\code{measure = "average"}, and shares between 0 and 1 with
+\code{relative = TRUE}.
 }
 \description{
-Computes the power in canonical EEG frequency bands (delta, theta, alpha,
-beta, gamma) using trapezoidal integration over the PSD. Accepts either
-a pre-computed \code{eeg_spectrum} object or a raw EEG object (in which
-case a Welch PSD is computed internally).
+Gives one number per channel for each EEG frequency band (delta, theta,
+alpha, beta, gamma by default). Accepts either a pre-computed
+\code{eeg_spectrum} object or a raw EEG object (in which case a Welch PSD
+is computed internally). With \code{measure} you choose which number: the
+total power in the band (default, in uV^2) or the average height of the
+PSD inside the band (in uV^2/Hz). See "Total or average" below.
 }
 \details{
 Default frequency bands follow standard EEG conventions:
@@ -57,11 +72,48 @@ Default frequency bands follow standard EEG conventions:
 \item gamma: 30-100 Hz
 }
 Custom bands can be supplied as a named list of \code{c(low_hz, high_hz)} pairs.
+
+Total or average. A PSD from \code{eeg_psd_welch()} or
+\code{eeg_multitaper()} gives, for every frequency point, the power in a
+1 Hz wide piece of the spectrum at that frequency (uV^2/Hz). A band can be
+turned into one number from these values in two ways:
+\itemize{
+\item \code{measure = "total"} (default) adds the pieces up: the area
+under the PSD between the band edges, made of trapezoids between
+neighbouring frequency points, from the first point inside the band to
+the last one (points exactly on an edge count). The unit is uV^2. It
+says how much power the band holds: a 20 uV sine at 10 Hz has a power
+of 20^2 / 2 = 200 uV^2, and the alpha total is about 200 uV^2 however
+wide the band is made.
+\item \code{measure = "average"} takes the plain average of the PSD
+values at the frequency points strictly inside the band (a point
+exactly on an edge is left out). The unit stays uV^2/Hz. It says how
+high the PSD is, on average, inside the band. This is the number some
+other EEG software colours its band maps with.
+}
+The two answer different questions, so a total and an average cannot be
+compared with each other. An example with 60 s of noise plus a 20 uV sine
+at 10 Hz (Welch, frequency points 0.25 Hz apart), alpha band 8-13 Hz: the
+total is 199.7 uV^2 and the average is 42.0 uV^2/Hz. The average depends
+on the width of the band: the same sine in an 8-12 Hz band gives an average
+of 53.2 uV^2/Hz (the same power shared over fewer Hz), while the total
+stays near 200 uV^2 (199.6). With noise alone (a flat PSD) it is the other
+way round: the averages of all bands are about the same, and the total of
+a wide band is larger (beta, 17 Hz wide, holds about 4 times the total of
+theta, 4 Hz wide).
+
+Average x band width is roughly the total: very close for a flat PSD, and a
+little higher for a sharp peak (210 instead of 200 uV^2 in the example
+above), because the 19 points strictly inside 8-13 Hz cover only
+19 x 0.25 = 4.75 Hz, not 5 Hz.
 }
 \examples{
 \dontrun{
   # From raw EEG (Welch PSD computed internally)
   bp <- eeg_band_power(eeg)
+
+  # Average height of the PSD in each band (uV^2/Hz) instead of the total
+  bp_avg <- eeg_band_power(eeg, measure = "average")
 
   # From a pre-computed spectrum
   psd  <- eeg_psd_welch(eeg)

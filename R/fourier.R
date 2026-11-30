@@ -1733,12 +1733,10 @@ eeg_multitaper <- function(input_obj,
 #' turned into one number from these values in two ways:
 #' \itemize{
 #'   \item \code{measure = "total"} (default) adds the pieces up: the area
-#'     under the PSD between the band edges, made of trapezoids between
-#'     neighbouring frequency points, from the first point inside the band to
-#'     the last one (points exactly on an edge count). The unit is uV^2. It
-#'     says how much power the band holds: a 20 uV sine at 10 Hz has a power
-#'     of 20^2 / 2 = 200 uV^2, and the alpha total is about 200 uV^2 however
-#'     wide the band is made.
+#'     under the PSD from one band edge to the other (see "Band edges"
+#'     below). The unit is uV^2. It says how much power the band holds: a
+#'     20 uV sine at 10 Hz has a power of 20^2 / 2 = 200 uV^2, and the alpha
+#'     total is about 200 uV^2 however wide the band is made.
 #'   \item \code{measure = "average"} takes the plain average of the PSD
 #'     values at the frequency points strictly inside the band (a point
 #'     exactly on an edge is left out). The unit stays uV^2/Hz. It says how
@@ -1761,6 +1759,38 @@ eeg_multitaper <- function(input_obj,
 #' above), because the 19 points strictly inside 8-13 Hz cover only
 #' 19 x 0.25 = 4.75 Hz, not 5 Hz.
 #'
+#' Band edges. The PSD has values only at fixed frequency points, for example
+#' every 0.25 Hz (Welch with its default pieces of 2048 samples at 512 Hz) or
+#' every 1 Hz (the same pieces at 2048 Hz). A band edge often falls between
+#' two points. For the total, each point stands for the stretch of
+#' frequencies around it (from half way to the point below to half way to the
+#' point above), and the band adds up, for every point, its PSD value x the
+#' part of its stretch that lies inside the band. An example with points
+#' every 1.25 Hz and the theta band 4-8 Hz: the point at 3.75 Hz stands for
+#' 3.125-4.375 Hz, of which 0.375 Hz lies inside theta; the points at 5 and
+#' 6.25 Hz count fully (1.25 Hz each); the point at 7.5 Hz stands for
+#' 6.875-8.125 Hz, of which 1.125 Hz lies inside; together 4 Hz, the whole
+#' band. Adding up only from the first point inside the band (5 Hz) to the
+#' last one (7.5 Hz) would cover 5-7.5 Hz and lose the rest: with a flat PSD
+#' of 1 uV^2/Hz, theta would come out 2.5 instead of 4 uV^2. Bands that touch
+#' (theta 4-8 and alpha 8-13 Hz) share the stretch at their common edge, so
+#' no frequency is lost and none is counted twice. When both edges of a band
+#' sit exactly on frequency points, the total is the same as the area made of
+#' trapezoids between neighbouring points. A band reaching past the last
+#' frequency of the PSD (for example gamma up to 100 Hz when the sampling
+#' rate is 128 Hz, so the PSD ends at 64 Hz) is counted only up to that last
+#' frequency.
+#'
+#' With the default bands and the default Welch pieces (2048 samples), every
+#' band edge sits on a frequency point at 256, 512 and 1024 Hz. At 2048 Hz
+#' the points are 1 Hz apart and the 0.5 Hz edge of delta falls between the
+#' points at 0 and 1 Hz. Counting the edge as above makes delta about right
+#' for a flat PSD, but points 1 Hz apart cannot show how the PSD changes
+#' between them: the point at 1 Hz stands for 0.5-1.5 Hz, where an EEG-like
+#' PSD (power falling as 1/f) drops steeply, and delta then comes out about
+#' 13 percent too low. Longer pieces put the points closer together:
+#' \code{eeg_band_power(eeg, window_length = 4)} gives points every 0.25 Hz.
+#'
 #' @param input_obj An \code{eeg_spectrum} object (output of \code{eeg_fft()},
 #'   \code{eeg_psd_welch()}, or \code{eeg_multitaper()}), or a raw 'eeg',
 #'   'eeg_epochs', or 'eeg_evoked' object.
@@ -1779,9 +1809,9 @@ eeg_multitaper <- function(input_obj,
 #'   "total" (default) - the total power in the band, in uV^2 (the area under
 #'   the PSD between the band edges); "average" - the average height of the
 #'   PSD at the frequency points strictly inside the band, in uV^2/Hz. See
-#'   "Total or average" in Details. With "average", a band with no frequency
-#'   point strictly inside it gives NA; with "total", a band needs at least
-#'   two points inside it (edges included), otherwise NA.
+#'   "Total or average" and "Band edges" in Details. With "average", a band
+#'   with no frequency point strictly inside it gives NA; with "total", only
+#'   a band that lies completely outside the frequencies of the PSD gives NA.
 #' @param ...      Additional arguments passed to the underlying spectral
 #'   function when \code{input_obj} is a raw EEG object (e.g. window_length).
 #'
@@ -1875,14 +1905,33 @@ eeg_band_power <- function(input_obj,
   freqs      <- spectrum_obj$frequencies
   band_names <- names(bands)
   
-  # ========== TRAPEZOIDAL INTEGRATION HELPER ==========
+  # ========== TOTAL HELPER (measure = "total") ==========
+  # The PSD has values only at fixed frequency points. Each point stands for
+  # the stretch of frequencies around it: from half way to the point below
+  # to half way to the point above (the first and the last point stand only
+  # for the half stretch on their inner side). The total of a band adds up,
+  # for every point, its PSD value x the part of its stretch that lies inside
+  # the band (in Hz), so the unit is uV^2.
+  # - A band edge that falls between two points is counted exactly: the
+  #   point just outside the band gives the part of its stretch that is
+  #   inside. (Adding up only from the first point inside the band to the
+  #   last one would lose the pieces between each edge and its nearest point.)
+  # - Bands that touch (4-8 and 8-13 Hz) share the stretch at their common
+  #   edge, so no frequency is lost and none is counted twice.
+  # - With both edges on frequency points the result equals the area made of
+  #   trapezoids between neighbouring points.
+  # - A band reaching past the first or last frequency is counted only up to
+  #   there. NA when the band lies completely outside the frequencies.
+  n_freq   <- length(freqs)
+  half_way <- (freqs[-1L] + freqs[-n_freq]) / 2
+  cell_lo  <- c(freqs[1L], half_way)        # where the stretch of each point starts
+  cell_hi  <- c(half_way, freqs[n_freq])    # where it ends
   .integrate_band <- function(pwr_vec, f_low, f_high) {
-    idx <- which(freqs >= f_low & freqs <= f_high)
-    if (length(idx) < 2L) return(NA_real_)
-    # trapz: sum of trapezoids with base = freq_step, heights = adjacent PSD values
-    f_sub <- freqs[idx]
-    p_sub <- pwr_vec[idx]
-    sum(diff(f_sub) * (p_sub[-length(p_sub)] + p_sub[-1L]) / 2)
+    # Hz of each point's stretch that lies inside the band (0 or less: none)
+    inside <- pmin(cell_hi, f_high) - pmax(cell_lo, f_low)
+    idx    <- which(inside > 0)
+    if (length(idx) == 0L) return(NA_real_)
+    sum(inside[idx] * pwr_vec[idx])
   }
 
   # ========== AVERAGE HELPER (measure = "average") ==========

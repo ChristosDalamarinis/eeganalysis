@@ -40,8 +40,10 @@ tapers with a spectral concentration ratio above 0.9.
 Supports fmin/fmax trimming and DC removal.
 Output in uV^2/Hz.
 
-eeg_band_power() - Extracts total or relative power in the canonical EEG
-frequency bands (delta, theta, alpha, beta, gamma).
+eeg_band_power() - Gives, per channel, the total power (uV^2), the average
+PSD height (uV^2/Hz) or the relative power in the
+canonical EEG frequency bands (delta, theta, alpha,
+beta, gamma).
 Accepts raw EEG objects or a pre-computed eeg_spectrum.
 
 All four functions accept objects of class 'eeg', 'eeg_epochs', and

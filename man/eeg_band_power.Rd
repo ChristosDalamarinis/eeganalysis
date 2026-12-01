@@ -12,6 +12,7 @@ eeg_band_power(
   relative = FALSE,
   verbose = TRUE,
   measure = c("total", "average"),
+  relative_to = c("bands", "spectrum"),
   ...
 )
 }
@@ -31,10 +32,10 @@ object: "welch" (default), "fft", or "multitaper". Ignored when
 of the whole recording, turned into power per Hz (see "Method fft" in
 Details).}
 
-\item{relative}{Logical. If TRUE, return relative band power (the total of
-each band divided by the sum of the totals of all requested bands).
-Works with \code{measure = "total"} only. Default: FALSE (absolute
-power in uV^2).}
+\item{relative}{Logical. If TRUE, return relative band power: the total of
+each band divided by another total, chosen with \code{relative_to} (by
+default the sum of the totals of all requested bands). Works with
+\code{measure = "total"} only. Default: FALSE (absolute power in uV^2).}
 
 \item{verbose}{Logical. Print a band power summary table. Default: TRUE.}
 
@@ -46,6 +47,17 @@ PSD at the frequency points strictly inside the band, in uV^2/Hz. See
 with no frequency point strictly inside it gives NA; with "total", only
 a band that lies completely outside the frequencies of the PSD gives NA.}
 
+\item{relative_to}{Character, used only with \code{relative = TRUE}. What
+the total of each band is divided by: "bands" (default) - the sum of the
+totals of all requested bands, so the shares add up to 1; "spectrum" - the
+total power of the whole spectrum, from its first to its last frequency
+(the power outside the bands counts too), so the shares add up to less
+than 1 whenever some power lies outside the bands. With "bands", bands that
+overlap give a warning, because the overlapping part is counted twice.
+Given without \code{relative = TRUE} it is ignored, with a warning. See
+"Relative power" in Details, with an example and what follows from the
+choice.}
+
 \item{...}{Additional arguments passed to the underlying spectral
 function when \code{input_obj} is a raw EEG object (e.g. window_length).}
 }
@@ -55,7 +67,9 @@ from them): a data frame with one row per channel and one column per band.
 For 'eeg_evoked' input: a named list of such data frames, one per condition.
 The numbers are in uV^2 with \code{measure = "total"}, in uV^2/Hz with
 \code{measure = "average"}, and shares between 0 and 1 with
-\code{relative = TRUE}.
+\code{relative = TRUE} (adding up to 1 with \code{relative_to = "bands"},
+to less than 1 with \code{relative_to = "spectrum"} when some power lies
+outside the bands).
 }
 \description{
 Gives one number per channel for each EEG frequency band (delta, theta,
@@ -158,6 +172,72 @@ numbers vary more than with Welch, which averages many pieces. A spectrum
 already made with \code{eeg_fft()} is not accepted (it stops with a
 message): it does not record how many real samples went into it, so it
 cannot be turned into power per Hz.
+
+Relative power. With \code{relative = TRUE} the function gives, for each
+band, its share of the power: the total of the band divided by another
+total. Which other total is chosen with \code{relative_to}, and the two
+choices give different numbers. An example with made-up round numbers (one
+channel; how much of all the power sits in each place, out of 100):
+\tabular{lr}{
+below 0.5 Hz \tab 3 \cr
+delta (0.5-4 Hz) \tab 17 \cr
+theta (4-8 Hz) \tab 6 \cr
+alpha (8-13 Hz) \tab 48 \cr
+beta (13-30 Hz) \tab 7 \cr
+gamma (30-100 Hz) \tab 11 \cr
+above 100 Hz \tab 8 \cr
+}
+\itemize{
+\item \code{relative_to = "bands"} (default) adds up only the bands that
+were asked for: 17 + 6 + 48 + 7 + 11 = 89. It then divides alpha by that:
+48 / 89 = about 0.54.
+\item \code{relative_to = "spectrum"} divides by everything, including
+the 3 and the 8 that sit outside the bands: 48 / 100 = 0.48. This is
+how some other EEG software works out its relative band power (small
+differences remain, because that software adds up only the frequency
+points strictly inside a band).
+}
+Neither is wrong. They just divide by different totals. What follows from
+that:
+\enumerate{
+\item With \code{"bands"} the shares always add up to 1. With
+\code{"spectrum"} they add up to less (0.89 in the example), because
+the power outside the bands is part of the total but is never given to
+any band. If the bands cover the whole spectrum, nothing lies outside
+and both choices give the same numbers.
+\item With \code{"bands"} the total depends on which bands you ask for. If
+you ask for only alpha and beta, alpha becomes 48 / (48 + 7) = 0.87.
+With \code{"spectrum"} alpha stays 0.48 whichever bands you ask for.
+\item Slow drift in the signal (for example in a recording that was not
+filtered) puts power below 0.5 Hz. With \code{"bands"} that power is
+left out of the total, so the shares barely change: in a test with a
+40 uV drift at 0.1 Hz, alpha moved from 0.54 to 0.52. With
+\code{"spectrum"} the drift is part of the total, so alpha dropped from
+0.48 to 0.28. A high-pass filter before the spectrum is computed takes
+most of such drift away.
+\item With \code{"bands"}, bands that overlap (for example alpha 8-13 Hz
+and upper alpha 10-13 Hz) are counted twice in the total, so every
+share comes out too small. The function then gives a warning that names
+the bands. Bands that only touch (4-8 Hz and 8-13 Hz) are fine. With
+\code{"spectrum"} overlap does no harm, because every band is divided by
+the same total.
+}
+"The whole spectrum" runs from the first to the last frequency in the
+spectrum. With the default Welch spectrum that is from 0 Hz up to half the
+sampling rate (250 Hz for a 500 Hz recording), so anything high up, such as
+muscle activity or amplifier noise, is part of the total. If the spectrum
+was limited with \code{fmin} and \code{fmax} (for example \code{fmax = 45}),
+only that range counts, and the shares are shares of the power between
+\code{fmin} and \code{fmax}. A missing value anywhere in the spectrum of a
+channel makes the total of that channel, and so all its shares, missing.
+
+Which one to use. Use \code{"bands"} (the default, and what the function
+always did) when the question is how the power inside the bands is split
+between them. Use \code{"spectrum"} when you want each band's share of all
+the power, for example to compare with numbers made that way by other EEG
+software. \code{relative_to} is used only together with
+\code{relative = TRUE}; given without it, the function warns and gives the
+totals in uV^2.
 }
 \examples{
 \dontrun{
@@ -171,8 +251,14 @@ cannot be turned into power per Hz.
   psd  <- eeg_psd_welch(eeg)
   bp   <- eeg_band_power(psd)
 
-  # Relative band power
+  # Relative band power: each band's share of the sum of the bands asked for
+  # (the shares add up to 1)
   bp_rel <- eeg_band_power(eeg, relative = TRUE)
+
+  # Relative band power as a share of ALL the power in the spectrum (the
+  # power below 0.5 Hz and above 100 Hz counts in the total, so the shares
+  # add up to less than 1)
+  bp_rel_all <- eeg_band_power(eeg, relative = TRUE, relative_to = "spectrum")
 
   # Custom bands
   bp_custom <- eeg_band_power(eeg,

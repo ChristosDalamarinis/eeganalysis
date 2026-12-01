@@ -12,15 +12,14 @@
 #
 # The made-up round numbers used in the help of eeg_band_power() (one channel,
 # how much of all the power sits in each place, out of 100):
-#   below 0.5 Hz 3 | delta 17 | theta 6 | alpha 48 | beta 7 | gamma 11 |
-#   above 100 Hz 8
-#   "bands":    17 + 6 + 48 + 7 + 11 = 89, alpha = 48 / 89  = about 0.54
-#   "spectrum": the total is 100,          alpha = 48 / 100 = 0.48
+#   delta 20 | theta 6 | alpha 47 | beta 8 | gamma 4 | above 45 Hz 15
+#   "bands":    20 + 6 + 47 + 8 + 4 = 85, alpha = 47 / 85  = about 0.55
+#   "spectrum": the total is 100,         alpha = 47 / 100 = 0.47
 #
 # Test suites:
 #   1. The made-up numbers above, band by band
 #   2. The total of "bands" depends on the bands asked for; "spectrum" does not
-#   3. Slow drift below 0.5 Hz: "bands" barely moves, "spectrum" drops
+#   3. Power above 45 Hz (hum, muscle) and slow drift in delta
 #   4. The whole spectrum is the range of the spectrum (fmax limits it)
 #   5. Bands that overlap give a warning with "bands" only
 #   6. relative_to without relative = TRUE is ignored, with a warning
@@ -34,19 +33,20 @@
 library(testthat)
 library(eeganalysis)
 
-# Points every 0.5 Hz from 0.25 to 249.75 Hz. Every default band edge (0.5, 4,
-# 8, 13, 30, 100 Hz) lies half way between two points, so the stretch that each
+# Points every 0.5 Hz from 0.25 to 249.75 Hz. Every default band edge (4, 8,
+# 12, 30 and 45 Hz) lies half way between two points, so the stretch that each
 # point stands for lies wholly inside one place, and the total of each place is
-# exactly the number given for it.
+# exactly the number given for it (delta 0-4 Hz starts at the first point,
+# 0.25 Hz).
 REL_F      <- seq(0.25, 249.75, by = 0.5)
-REL_EDGES  <- c(0.25, 0.5, 4, 8, 13, 30, 100, 249.75)   # the 7 places
+REL_EDGES  <- c(0.25, 4, 8, 12, 30, 45, 249.75)         # the 6 places
 REL_BANDS  <- c("delta", "theta", "alpha", "beta", "gamma")
-REL_TOTALS <- c(3, 17, 6, 48, 7, 11, 8)                  # below ... above
+REL_TOTALS <- c(20, 6, 47, 8, 4, 15)                    # delta ... above 45 Hz
 
-# A spectrum object (one channel) whose power in the 7 places is `totals`;
+# A spectrum object (one channel) whose power in the 6 places is `totals`;
 # fmax cuts the spectrum off (points at or above it are left out)
 rel_spectrum <- function(totals = REL_TOTALS, fmax = Inf) {
-  place <- cut(REL_F, c(0, 0.5, 4, 8, 13, 30, 100, Inf), labels = FALSE)
+  place <- cut(REL_F, c(0, 4, 8, 12, 30, 45, Inf), labels = FALSE)
   p     <- (totals / diff(REL_EDGES))[place]
   keep  <- REL_F < fmax
   structure(list(power = matrix(p[keep], 1L, dimnames = list("Cz", NULL)),
@@ -69,10 +69,10 @@ shares <- function(spec, ...) {
 # TEST SUITE 1: The made-up numbers, band by band
 # ============================================================================
 
-test_that("eeg_band_power(): the made-up spectrum gives the totals 17, 6, 48, 7 and 11", {
+test_that("eeg_band_power(): the made-up spectrum gives the totals 20, 6, 47, 8 and 4", {
   bp <- eeg_band_power(rel_spectrum(), verbose = FALSE)
   expect_equal(unlist(bp[, REL_BANDS]),
-               c(delta = 17, theta = 6, alpha = 48, beta = 7, gamma = 11),
+               c(delta = 20, theta = 6, alpha = 47, beta = 8, gamma = 4),
                tolerance = 1e-12)
   # and the whole spectrum holds 100, worked out as trapezoids
   sp <- rel_spectrum()
@@ -80,19 +80,19 @@ test_that("eeg_band_power(): the made-up spectrum gives the totals 17, 6, 48, 7 
                tolerance = 1e-12)
 })
 
-test_that("relative_to = 'bands' divides by 89, so alpha is 48 / 89 and the shares add up to 1", {
+test_that("relative_to = 'bands' divides by 85, so alpha is 47 / 85 and the shares add up to 1", {
   sh <- shares(rel_spectrum(), relative_to = "bands")
-  expect_equal(sh, c(delta = 17, theta = 6, alpha = 48, beta = 7, gamma = 11) / 89,
+  expect_equal(sh, c(delta = 20, theta = 6, alpha = 47, beta = 8, gamma = 4) / 85,
                tolerance = 1e-12)
-  expect_equal(sh[["alpha"]], 0.5393, tolerance = 1e-4)
+  expect_equal(sh[["alpha"]], 0.5529, tolerance = 1e-4)
   expect_equal(sum(sh), 1, tolerance = 1e-12)
 })
 
-test_that("relative_to = 'spectrum' divides by 100, so alpha is 0.48 and the shares add up to 0.89", {
+test_that("relative_to = 'spectrum' divides by 100, so alpha is 0.47 and the shares add up to 0.85", {
   sh <- shares(rel_spectrum(), relative_to = "spectrum")
-  expect_equal(sh, c(delta = 0.17, theta = 0.06, alpha = 0.48, beta = 0.07,
-                     gamma = 0.11), tolerance = 1e-12)
-  expect_equal(sum(sh), 0.89, tolerance = 1e-12)
+  expect_equal(sh, c(delta = 0.20, theta = 0.06, alpha = 0.47, beta = 0.08,
+                     gamma = 0.04), tolerance = 1e-12)
+  expect_equal(sum(sh), 0.85, tolerance = 1e-12)
 })
 
 test_that("relative = TRUE without relative_to is the same as relative_to = 'bands'", {
@@ -102,12 +102,12 @@ test_that("relative = TRUE without relative_to is the same as relative_to = 'ban
 })
 
 test_that("if the bands cover the whole spectrum, both choices give the same shares", {
-  # 0-100 Hz holds 3 + 17 + 6 + 48 + 7 + 11 = 92, above 100 Hz holds 8
+  # 0-45 Hz holds 20 + 6 + 47 + 8 + 4 = 85, above 45 Hz holds 15
   # (a band reaching past the last frequency of the spectrum stops there)
-  two <- list(low = c(0, 100), high = c(100, 300))
+  two <- list(low = c(0, 45), high = c(45, 300))
   by_bands    <- shares(rel_spectrum(), bands = two, relative_to = "bands")
   by_spectrum <- shares(rel_spectrum(), bands = two, relative_to = "spectrum")
-  expect_equal(by_bands, c(low = 0.92, high = 0.08), tolerance = 1e-12)
+  expect_equal(by_bands, c(low = 0.85, high = 0.15), tolerance = 1e-12)
   expect_equal(by_spectrum, by_bands, tolerance = 1e-12)
 })
 
@@ -116,37 +116,47 @@ test_that("if the bands cover the whole spectrum, both choices give the same sha
 # TEST SUITE 2: Which bands are asked for
 # ============================================================================
 
-test_that("only alpha and beta: 'bands' gives 48 / 55 = 0.87, 'spectrum' still 0.48", {
-  ab <- list(alpha = c(8, 13), beta = c(13, 30))
+test_that("only alpha and beta: 'bands' gives 47 / 55 = 0.85, 'spectrum' still 0.47", {
+  ab <- list(alpha = c(8, 12), beta = c(12, 30))
   b  <- eeg_band_power(rel_spectrum(), bands = ab, relative = TRUE,
                        verbose = FALSE)
   s  <- eeg_band_power(rel_spectrum(), bands = ab, relative = TRUE,
                        relative_to = "spectrum", verbose = FALSE)
-  expect_equal(b$alpha, 48 / 55, tolerance = 1e-12)
-  expect_equal(b$beta, 7 / 55, tolerance = 1e-12)
-  expect_equal(s$alpha, 0.48, tolerance = 1e-12)
-  expect_equal(s$beta, 0.07, tolerance = 1e-12)
+  expect_equal(b$alpha, 47 / 55, tolerance = 1e-12)
+  expect_equal(b$beta, 8 / 55, tolerance = 1e-12)
+  expect_equal(s$alpha, 0.47, tolerance = 1e-12)
+  expect_equal(s$beta, 0.08, tolerance = 1e-12)
 })
 
 test_that("one band alone: 'bands' always gives 1, 'spectrum' gives its share of all power", {
-  one <- list(alpha = c(8, 13))
+  one <- list(alpha = c(8, 12))
   expect_equal(eeg_band_power(rel_spectrum(), bands = one, relative = TRUE,
                               verbose = FALSE)$alpha, 1, tolerance = 1e-12)
   expect_equal(eeg_band_power(rel_spectrum(), bands = one, relative = TRUE,
                               relative_to = "spectrum", verbose = FALSE)$alpha,
-               0.48, tolerance = 1e-12)
+               0.47, tolerance = 1e-12)
 })
 
 
 # ============================================================================
-# TEST SUITE 3: Slow drift below 0.5 Hz
+# TEST SUITE 3: Power above 45 Hz (hum, muscle) and slow drift in delta
 # ============================================================================
 
-test_that("300 instead of 3 below 0.5 Hz: 'bands' does not move, 'spectrum' drops to 48 / 397", {
-  drift <- rel_spectrum(c(300, 17, 6, 48, 7, 11, 8))
-  expect_equal(shares(drift, relative_to = "bands")[["alpha"]], 48 / 89,
+test_that("115 instead of 15 above 45 Hz (a hum): 'bands' does not move, 'spectrum' drops to 47 / 200", {
+  hum <- rel_spectrum(c(20, 6, 47, 8, 4, 115))
+  expect_equal(shares(hum, relative_to = "bands")[["alpha"]], 47 / 85,
                tolerance = 1e-12)
-  expect_equal(shares(drift, relative_to = "spectrum")[["alpha"]], 48 / 397,
+  expect_equal(shares(hum, relative_to = "spectrum")[["alpha"]], 47 / 200,
+               tolerance = 1e-12)
+})
+
+# The default delta starts at 0 Hz, so slow drift counts in delta with both
+# choices and the other shares get smaller
+test_that("300 more in delta (slow drift): both choices give the other bands a smaller share", {
+  drift <- rel_spectrum(c(320, 6, 47, 8, 4, 15))
+  expect_equal(shares(drift, relative_to = "bands")[["alpha"]], 47 / 385,
+               tolerance = 1e-12)
+  expect_equal(shares(drift, relative_to = "spectrum")[["alpha"]], 47 / 400,
                tolerance = 1e-12)
 })
 
@@ -155,20 +165,23 @@ test_that("300 instead of 3 below 0.5 Hz: 'bands' does not move, 'spectrum' drop
 # TEST SUITE 4: The whole spectrum is the range of the spectrum
 # ============================================================================
 
-test_that("a spectrum cut off at 45 Hz: the whole is what is left (power up to 45 Hz)", {
-  sp    <- rel_spectrum(fmax = 45)
+test_that("a spectrum cut off at 20 Hz: the whole is what is left (power up to 20 Hz)", {
+  sp    <- rel_spectrum(fmax = 20)          # the last point is 19.75 Hz
   whole <- rel_trapezoids(sp$frequencies, sp$power[1L, ])
   expect_lt(whole, 100)
   sh <- shares(sp, relative_to = "spectrum")
-  expect_equal(sh[["alpha"]], 48 / whole, tolerance = 1e-12)
-  expect_equal(sh[["delta"]], 17 / whole, tolerance = 1e-12)
-  # gamma 30-100 Hz is counted up to the last frequency (44.75 Hz) only
-  expect_equal(sh[["gamma"]],
-               eeg_band_power(sp, bands = list(gamma = c(30, 100)),
-                              verbose = FALSE)$gamma / whole,
+  expect_equal(sh[["alpha"]], 47 / whole, tolerance = 1e-12)
+  expect_equal(sh[["delta"]], 20 / whole, tolerance = 1e-12)
+  # beta 12-30 Hz is counted up to the last frequency (19.75 Hz) only
+  expect_equal(sh[["beta"]],
+               eeg_band_power(sp, bands = list(beta = c(12, 30)),
+                              verbose = FALSE)$beta / whole,
                tolerance = 1e-12)
-  # "bands" is not affected by the range: the five bands still add up to 1
-  expect_equal(sum(shares(sp, relative_to = "bands")), 1, tolerance = 1e-12)
+  # gamma 30-45 Hz lies completely outside the spectrum: no value
+  expect_true(is.na(sh[["gamma"]]))
+  # "bands" leaves the missing band out of its total: the others add up to 1
+  expect_equal(sum(shares(sp, relative_to = "bands"), na.rm = TRUE), 1,
+               tolerance = 1e-12)
 })
 
 test_that("a missing value in the PSD makes every share of that channel missing with 'spectrum'", {
@@ -183,14 +196,14 @@ test_that("a missing value in the PSD makes every share of that channel missing 
 # ============================================================================
 
 test_that("overlapping bands give a warning with 'bands' that names them", {
-  ov <- list(alpha = c(8, 13), upper_alpha = c(10, 13), beta = c(13, 30))
+  ov <- list(alpha = c(8, 12), upper_alpha = c(10, 12), beta = c(12, 30))
   expect_warning(
     res <- eeg_band_power(rel_spectrum(), bands = ov, relative = TRUE,
                           verbose = FALSE),
-    "alpha (8-13 Hz) and upper_alpha (10-13 Hz)", fixed = TRUE)
-  # the overlapping part (10-13 Hz holds 28.8) is counted twice in the total
-  expect_equal(res$alpha, 48 / (48 + 28.8 + 7), tolerance = 1e-12)
-  expect_equal(res$upper_alpha, 28.8 / (48 + 28.8 + 7), tolerance = 1e-12)
+    "alpha (8-12 Hz) and upper_alpha (10-12 Hz)", fixed = TRUE)
+  # the overlapping part (10-12 Hz holds 23.5) is counted twice in the total
+  expect_equal(res$alpha, 47 / (47 + 23.5 + 8), tolerance = 1e-12)
+  expect_equal(res$upper_alpha, 23.5 / (47 + 23.5 + 8), tolerance = 1e-12)
 })
 
 test_that("one warning names every pair of overlapping bands", {
@@ -225,7 +238,7 @@ test_that("bands that only touch, the default bands, give no warning", {
 })
 
 test_that("no warning for overlapping bands with 'spectrum', without relative, or for one band", {
-  ov <- list(alpha = c(8, 13), upper_alpha = c(10, 13))
+  ov <- list(alpha = c(8, 12), upper_alpha = c(10, 12))
   expect_no_warning(eeg_band_power(rel_spectrum(), bands = ov, relative = TRUE,
                                    relative_to = "spectrum", verbose = FALSE))
   expect_no_warning(eeg_band_power(rel_spectrum(), bands = ov, verbose = FALSE))
@@ -234,8 +247,8 @@ test_that("no warning for overlapping bands with 'spectrum', without relative, o
   # with 'spectrum' every band is divided by the same total: harmless
   s <- eeg_band_power(rel_spectrum(), bands = ov, relative = TRUE,
                       relative_to = "spectrum", verbose = FALSE)
-  expect_equal(s$alpha, 0.48, tolerance = 1e-12)
-  expect_equal(s$upper_alpha, 0.288, tolerance = 1e-12)
+  expect_equal(s$alpha, 0.47, tolerance = 1e-12)
+  expect_equal(s$upper_alpha, 0.235, tolerance = 1e-12)
 })
 
 
@@ -250,7 +263,7 @@ test_that("relative_to without relative = TRUE is ignored, with a warning", {
     "relative_to is only used with relative = TRUE", fixed = TRUE)
   # the numbers are the totals in uV^2
   expect_equal(unlist(res[, REL_BANDS]),
-               c(delta = 17, theta = 6, alpha = 48, beta = 7, gamma = 11),
+               c(delta = 20, theta = 6, alpha = 47, beta = 8, gamma = 4),
                tolerance = 1e-12)
   expect_warning(eeg_band_power(rel_spectrum(), relative_to = "bands",
                                 verbose = FALSE),
@@ -308,7 +321,8 @@ test_that("from a Welch spectrum: 'spectrum' divides by the area under the whole
     expect_equal(bd[[b]], tot[[b]] / rowSums(tot[, REL_BANDS]), tolerance = 1e-12,
                  ignore_attr = TRUE)
   }
-  # the bands (0.5-100 Hz) leave out 0-0.5 Hz and 100-128 Hz: less than 1
+  # the bands (0-45 Hz) leave out 45-128 Hz, where the signal has power (its
+  # small sines go up to 58 Hz): less than 1
   expect_true(all(rowSums(sp[, REL_BANDS]) < 1))
   expect_equal(unname(rowSums(bd[, REL_BANDS])), rep(1, 6), tolerance = 1e-12)
   # from the raw signal it is the same as from the spectrum

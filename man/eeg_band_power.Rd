@@ -6,8 +6,8 @@
 \usage{
 eeg_band_power(
   input_obj,
-  bands = list(delta = c(0.5, 4), theta = c(4, 8), alpha = c(8, 13), beta = c(13, 30),
-    gamma = c(30, 100)),
+  bands = list(delta = c(0, 4), theta = c(4, 8), alpha = c(8, 12), beta = c(12, 30),
+    gamma = c(30, 45)),
   method = c("welch", "fft", "multitaper"),
   relative = FALSE,
   verbose = TRUE,
@@ -23,8 +23,9 @@ eeg_band_power(
 'eeg_epochs', or 'eeg_evoked' object.}
 
 \item{bands}{A named list where each element is \code{c(low_hz, high_hz)}.
-Defaults to the five canonical EEG bands. Custom example:
-\code{list(low_alpha = c(8, 10), high_alpha = c(10, 13))}.}
+Defaults to the five bands delta 0-4, theta 4-8, alpha 8-12, beta 12-30 and
+gamma 30-45 Hz (see "Default bands" in Details). Custom example:
+\code{list(low_alpha = c(8, 10), high_alpha = c(10, 12))}.}
 
 \item{method}{Character. Method used when \code{input_obj} is a raw EEG
 object: "welch" (default), "fft", or "multitaper". Ignored when
@@ -80,15 +81,35 @@ total power in the band (default, in uV^2) or the average height of the
 PSD inside the band (in uV^2/Hz). See "Total or average" below.
 }
 \details{
-Default frequency bands follow standard EEG conventions:
+Default frequency bands (the same bands that other widely used EEG software
+uses for its band maps):
 \itemize{
-\item delta: 0.5-4 Hz
+\item delta: 0-4 Hz
 \item theta: 4-8 Hz
-\item alpha: 8-13 Hz
-\item beta:  13-30 Hz
-\item gamma: 30-100 Hz
+\item alpha: 8-12 Hz
+\item beta:  12-30 Hz
+\item gamma: 30-45 Hz
 }
 Custom bands can be supplied as a named list of \code{c(low_hz, high_hz)} pairs.
+
+Default bands. Other bands are also in use: alpha 8-13 Hz, beta 13-30 Hz,
+delta starting at 0.5 Hz and gamma going up to 100 Hz are common too. Neither
+choice is wrong, but they give different numbers for the same recording.
+The default bands above were chosen for two reasons. First, gamma stops at
+45 Hz, below the 50 Hz (or 60 Hz) hum of the mains and below most muscle
+activity, so these do not end up in gamma. In a test on simulated EEG
+(5 minutes, 500 Hz), gamma from 30 to 100 Hz held about 3 times the power of
+gamma from 30 to 45 Hz (18.5 against 6.25 uV^2), and a 50 Hz hum of 3 uV, a
+power of 3^2 / 2 = 4.5 uV^2, raised the first to 23.1 uV^2 and left the
+second at 6.25 uV^2. Second, the numbers can be compared with those of
+other EEG software that uses the same bands. Delta starts at 0 Hz, so very
+slow drift in the signal counts in delta: filter the data first (see
+\code{\link{eeg_bandpass}}) if the recording has such drift. To use the
+other bands, give them with \code{bands} (see the last example). In the same
+test, at Fz and O1, those other bands gave a delta total 14 to 15 percent
+lower (0.5-4 against 0-4 Hz), an alpha total 2 to 10 percent higher (8-13
+against 8-12 Hz) and a beta total 8 to 10 percent lower (13-30 against
+12-30 Hz), and the same theta total (4-8 Hz in both).
 
 Total or average. A PSD from \code{eeg_psd_welch()} or
 \code{eeg_multitaper()} gives, for every frequency point, the power in a
@@ -108,19 +129,19 @@ other EEG software colours its band maps with.
 }
 The two answer different questions, so a total and an average cannot be
 compared with each other. An example with 60 s of noise plus a 20 uV sine
-at 10 Hz (Welch, frequency points 0.25 Hz apart), alpha band 8-13 Hz: the
-total is 199.7 uV^2 and the average is 42.0 uV^2/Hz. The average depends
-on the width of the band: the same sine in an 8-12 Hz band gives an average
-of 53.2 uV^2/Hz (the same power shared over fewer Hz), while the total
-stays near 200 uV^2 (199.6). With noise alone (a flat PSD) it is the other
-way round: the averages of all bands are about the same, and the total of
-a wide band is larger (beta, 17 Hz wide, holds about 4 times the total of
-theta, 4 Hz wide).
+at 10 Hz (Welch, frequency points 0.25 Hz apart), alpha band 8-12 Hz (the
+default): the total is 199.6 uV^2 and the average is 53.2 uV^2/Hz. The
+average depends on the width of the band: the same sine in a wider 8-13 Hz
+band gives an average of 42.0 uV^2/Hz (the same power shared over more Hz),
+while the total stays near 200 uV^2 (199.7). With noise alone (a flat PSD)
+it is the other way round: the averages of all bands are about the same,
+and the total of a wide band is larger (beta, 18 Hz wide, holds about 4.5
+times the total of theta, 4 Hz wide).
 
 Average x band width is roughly the total: very close for a flat PSD, and a
-little higher for a sharp peak (210 instead of 200 uV^2 in the example
-above), because the 19 points strictly inside 8-13 Hz cover only
-19 x 0.25 = 4.75 Hz, not 5 Hz.
+little higher for a sharp peak (213 instead of 200 uV^2 in the example
+above), because the 15 points strictly inside 8-12 Hz cover only
+15 x 0.25 = 3.75 Hz, not 4 Hz.
 
 Band edges. The PSD has values only at fixed frequency points, for example
 every 0.25 Hz (Welch with its default pieces of 2048 samples at 512 Hz) or
@@ -136,22 +157,20 @@ every 1.25 Hz and the theta band 4-8 Hz: the point at 3.75 Hz stands for
 band. Adding up only from the first point inside the band (5 Hz) to the
 last one (7.5 Hz) would cover 5-7.5 Hz and lose the rest: with a flat PSD
 of 1 uV^2/Hz, theta would come out 2.5 instead of 4 uV^2. Bands that touch
-(theta 4-8 and alpha 8-13 Hz) share the stretch at their common edge, so
+(theta 4-8 and alpha 8-12 Hz) share the stretch at their common edge, so
 no frequency is lost and none is counted twice. When both edges of a band
 sit exactly on frequency points, the total is the same as the area made of
 trapezoids between neighbouring points. A band reaching past the last
-frequency of the PSD (for example gamma up to 100 Hz when the sampling
-rate is 128 Hz, so the PSD ends at 64 Hz) is counted only up to that last
+frequency of the PSD (for example gamma up to 45 Hz when the sampling
+rate is 64 Hz, so the PSD ends at 32 Hz) is counted only up to that last
 frequency.
 
-With the default bands and the default Welch pieces (2048 samples), every
-band edge sits on a frequency point at 256, 512 and 1024 Hz. At 2048 Hz
-the points are 1 Hz apart and the 0.5 Hz edge of delta falls between the
-points at 0 and 1 Hz. Counting the edge as above makes delta about right
-for a flat PSD, but points 1 Hz apart cannot show how the PSD changes
-between them: the point at 1 Hz stands for 0.5-1.5 Hz, where an EEG-like
-PSD (power falling as 1/f) drops steeply, and delta then comes out about
-13 percent too low. Longer pieces put the points closer together:
+With the default bands (edges at 0, 4, 8, 12, 30 and 45 Hz) and the default
+Welch pieces (2048 samples), every band edge sits on a frequency point at
+256, 512, 1024 and 2048 Hz (the points are then 0.125, 0.25, 0.5 and 1 Hz
+apart). At other sampling rates, for example 500 Hz (points 0.244 Hz
+apart), some edges fall between two points and are counted as described
+above. Longer pieces put the points closer together:
 \code{eeg_band_power(eeg, window_length = 4)} gives points every 0.25 Hz.
 
 Method "fft". \code{eeg_fft()} gives, at each frequency point, the power
@@ -179,46 +198,56 @@ total. Which other total is chosen with \code{relative_to}, and the two
 choices give different numbers. An example with made-up round numbers (one
 channel; how much of all the power sits in each place, out of 100):
 \tabular{lr}{
-below 0.5 Hz \tab 3 \cr
-delta (0.5-4 Hz) \tab 17 \cr
+delta (0-4 Hz) \tab 20 \cr
 theta (4-8 Hz) \tab 6 \cr
-alpha (8-13 Hz) \tab 48 \cr
-beta (13-30 Hz) \tab 7 \cr
-gamma (30-100 Hz) \tab 11 \cr
-above 100 Hz \tab 8 \cr
+alpha (8-12 Hz) \tab 47 \cr
+beta (12-30 Hz) \tab 8 \cr
+gamma (30-45 Hz) \tab 4 \cr
+above 45 Hz \tab 15 \cr
 }
 \itemize{
 \item \code{relative_to = "bands"} (default) adds up only the bands that
-were asked for: 17 + 6 + 48 + 7 + 11 = 89. It then divides alpha by that:
-48 / 89 = about 0.54.
+were asked for: 20 + 6 + 47 + 8 + 4 = 85. It then divides alpha by that:
+47 / 85 = about 0.55.
 \item \code{relative_to = "spectrum"} divides by everything, including
-the 3 and the 8 that sit outside the bands: 48 / 100 = 0.48. This is
-how some other EEG software works out its relative band power (small
-differences remain, because that software adds up only the frequency
-points strictly inside a band).
+the 15 that sit outside the bands: 47 / 100 = 0.47. This is how some
+other EEG software works out its relative band power (small differences
+remain, because that software adds up only the frequency points strictly
+inside a band).
 }
 Neither is wrong. They just divide by different totals. What follows from
 that:
 \enumerate{
 \item With \code{"bands"} the shares always add up to 1. With
-\code{"spectrum"} they add up to less (0.89 in the example), because
+\code{"spectrum"} they add up to less (0.85 in the example), because
 the power outside the bands is part of the total but is never given to
 any band. If the bands cover the whole spectrum, nothing lies outside
 and both choices give the same numbers.
 \item With \code{"bands"} the total depends on which bands you ask for. If
-you ask for only alpha and beta, alpha becomes 48 / (48 + 7) = 0.87.
-With \code{"spectrum"} alpha stays 0.48 whichever bands you ask for.
+you ask for only alpha and beta, alpha becomes 47 / (47 + 8) = 0.85.
+With \code{"spectrum"} alpha stays 0.47 whichever bands you ask for.
+\item Power outside the bands, with the default bands the power above
+45 Hz (for example the 50 Hz hum of the mains, or muscle activity), is
+left out of the total with \code{"bands"} and is part of it with
+\code{"spectrum"}. In a test on simulated EEG, adding a 50 Hz hum of
+3 uV left alpha at O1 at 0.555 with \code{"bands"}, and moved it from
+0.469 to 0.457 with \code{"spectrum"}.
 \item Slow drift in the signal (for example in a recording that was not
-filtered) puts power below 0.5 Hz. With \code{"bands"} that power is
-left out of the total, so the shares barely change: in a test with a
-40 uV drift at 0.1 Hz, alpha moved from 0.54 to 0.52. With
-\code{"spectrum"} the drift is part of the total, so alpha dropped from
-0.48 to 0.28. A high-pass filter before the spectrum is computed takes
-most of such drift away.
-\item With \code{"bands"}, bands that overlap (for example alpha 8-13 Hz
-and upper alpha 10-13 Hz) are counted twice in the total, so every
+filtered) puts power near 0 Hz. With the default bands delta starts at
+0 Hz, so the drift counts in delta with both choices, and every other
+share gets smaller: in a test with a 40 uV drift at 0.1 Hz, alpha at O1
+went from 0.555 to 0.302 with \code{"bands"} and from 0.469 to 0.275
+with \code{"spectrum"}. A high-pass filter before the spectrum is
+computed takes most of such drift away. If delta starts higher, as in
+the bands that were the default before (delta 0.5-4, theta 4-8, alpha
+8-13, beta 13-30, gamma 30-100 Hz), \code{"bands"} leaves the drift out
+of the total, so alpha moved only from 0.54 to 0.52 in the same test,
+while \code{"spectrum"} still counts it and alpha dropped from 0.48 to
+0.28.
+\item With \code{"bands"}, bands that overlap (for example alpha 8-12 Hz
+and upper alpha 10-12 Hz) are counted twice in the total, so every
 share comes out too small. The function then gives a warning that names
-the bands. Bands that only touch (4-8 Hz and 8-13 Hz) are fine. With
+the bands. Bands that only touch (4-8 Hz and 8-12 Hz) are fine. With
 \code{"spectrum"} overlap does no harm, because every band is divided by
 the same total.
 }
@@ -256,13 +285,20 @@ totals in uV^2.
   bp_rel <- eeg_band_power(eeg, relative = TRUE)
 
   # Relative band power as a share of ALL the power in the spectrum (the
-  # power below 0.5 Hz and above 100 Hz counts in the total, so the shares
-  # add up to less than 1)
+  # power above 45 Hz counts in the total, so the shares add up to less
+  # than 1)
   bp_rel_all <- eeg_band_power(eeg, relative = TRUE, relative_to = "spectrum")
 
   # Custom bands
   bp_custom <- eeg_band_power(eeg,
-    bands = list(low_alpha = c(8, 10), high_alpha = c(10, 13)))
+    bands = list(low_alpha = c(8, 10), high_alpha = c(10, 12)))
+
+  # The other common bands: delta from 0.5 Hz, alpha 8-13 Hz, beta 13-30 Hz
+  # and gamma up to 100 Hz (gamma then also holds the 50 or 60 Hz hum of
+  # the mains and muscle activity, see "Default bands" in Details)
+  bands_wide <- list(delta = c(0.5, 4), theta = c(4, 8), alpha = c(8, 13),
+                     beta = c(13, 30), gamma = c(30, 100))
+  bp_wide <- eeg_band_power(eeg, bands = bands_wide)
 }
 
 }

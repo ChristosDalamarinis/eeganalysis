@@ -40,8 +40,9 @@ band_edge_spectrum <- function(f, p) {
             class = "eeg_spectrum")
 }
 
-# Points every 1.25 Hz from 0 to 125 Hz, so no default band edge except 30
-# and 100 Hz sits on a point
+# Points every 1.25 Hz from 0 to 125 Hz, so of the default band edges (0, 4,
+# 8, 12, 30 and 45 Hz) only 0, 30 and 45 Hz sit on a point; 4, 8 and 12 Hz
+# fall between two points
 BE_F <- seq(0, 125, by = 1.25)
 
 # A wavy PSD on those points, so that every point has a different value
@@ -59,11 +60,12 @@ test_that("eeg_band_power(): a flat PSD gives every band its full width", {
   bp <- eeg_band_power(band_edge_spectrum(BE_F, rep(1, length(BE_F))),
                        verbose = FALSE)
   expect_equal(unlist(bp[, BE_BANDS]),
-               c(delta = 3.5, theta = 4, alpha = 5, beta = 17, gamma = 70),
+               c(delta = 4, theta = 4, alpha = 4, beta = 18, gamma = 15),
                tolerance = 1e-12)
 
-  # Points every 1 Hz (Welch with its default pieces at 2048 Hz): the 0.5 Hz
-  # edge of delta falls between the points at 0 and 1 Hz
+  # Points every 1 Hz (Welch with its default pieces at 2048 Hz) and a band
+  # edge between two points: delta from 0.5 Hz (the band that was the default
+  # before) starts between the points at 0 and 1 Hz
   f1 <- 0:120
   bp1 <- eeg_band_power(band_edge_spectrum(f1, rep(1, length(f1))),
                         bands = list(delta = c(0.5, 4)), verbose = FALSE)
@@ -99,16 +101,16 @@ test_that("eeg_band_power(): theta 4-8 Hz with points every 1.25 Hz uses 0.375, 
 test_that("eeg_band_power(): bands that touch add up to the joined band", {
   spec <- band_edge_spectrum(BE_F, BE_P)
 
-  # the five default bands together = one band from 0.5 to 100 Hz
+  # the five default bands together = one band from 0 to 45 Hz
   bp  <- eeg_band_power(spec, verbose = FALSE)
-  joined <- eeg_band_power(spec, bands = list(all = c(0.5, 100)),
+  joined <- eeg_band_power(spec, bands = list(all = c(0, 45)),
                            verbose = FALSE)$all
   expect_equal(sum(unlist(bp[, BE_BANDS])), joined, tolerance = 1e-13)
 
   # a split between two points (10.6 Hz): low + high = the whole alpha band
   split <- eeg_band_power(spec, bands = list(low = c(8, 10.6),
-                                             high = c(10.6, 13),
-                                             alpha = c(8, 13)),
+                                             high = c(10.6, 12),
+                                             alpha = c(8, 12)),
                           verbose = FALSE)
   expect_equal(split$low + split$high, split$alpha, tolerance = 1e-13)
 })
@@ -132,9 +134,9 @@ test_that("eeg_band_power(): with edges on frequency points the total equals the
   }
   bp <- eeg_band_power(band_edge_spectrum(f, p), verbose = FALSE)
   expect_equal(unlist(bp[, BE_BANDS]),
-               c(delta = trapezoids(0.5, 4), theta = trapezoids(4, 8),
-                 alpha = trapezoids(8, 13), beta = trapezoids(13, 30),
-                 gamma = trapezoids(30, 100)),
+               c(delta = trapezoids(0, 4), theta = trapezoids(4, 8),
+                 alpha = trapezoids(8, 12), beta = trapezoids(12, 30),
+                 gamma = trapezoids(30, 45)),
                tolerance = 1e-13)
 })
 
@@ -218,7 +220,7 @@ test_that("eeg_band_power(): a sine next to a band edge is shared between the ba
 test_that("eeg_band_power(relative = TRUE): a flat PSD gives the shares of the band widths", {
   bp <- eeg_band_power(band_edge_spectrum(BE_F, rep(1, length(BE_F))),
                        relative = TRUE, verbose = FALSE)
-  widths <- c(delta = 3.5, theta = 4, alpha = 5, beta = 17, gamma = 70)
+  widths <- c(delta = 4, theta = 4, alpha = 4, beta = 18, gamma = 15)
   expect_equal(unlist(bp[, BE_BANDS]), widths / sum(widths),
                tolerance = 1e-12)
 })

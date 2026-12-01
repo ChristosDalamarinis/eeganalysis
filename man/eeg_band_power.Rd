@@ -16,8 +16,9 @@ eeg_band_power(
 )
 }
 \arguments{
-\item{input_obj}{An \code{eeg_spectrum} object (output of \code{eeg_fft()},
-\code{eeg_psd_welch()}, or \code{eeg_multitaper()}), or a raw 'eeg',
+\item{input_obj}{An \code{eeg_spectrum} object (output of
+\code{eeg_psd_welch()} or \code{eeg_multitaper()}; not of
+\code{eeg_fft()}, see "Method fft" in Details), or a raw 'eeg',
 'eeg_epochs', or 'eeg_evoked' object.}
 
 \item{bands}{A named list where each element is \code{c(low_hz, high_hz)}.
@@ -26,7 +27,9 @@ Defaults to the five canonical EEG bands. Custom example:
 
 \item{method}{Character. Method used when \code{input_obj} is a raw EEG
 object: "welch" (default), "fft", or "multitaper". Ignored when
-\code{input_obj} is already an \code{eeg_spectrum}.}
+\code{input_obj} is already an \code{eeg_spectrum}. "fft" uses one FFT
+of the whole recording, turned into power per Hz (see "Method fft" in
+Details).}
 
 \item{relative}{Logical. If TRUE, return relative band power (the total of
 each band divided by the sum of the totals of all requested bands).
@@ -136,6 +139,25 @@ between them: the point at 1 Hz stands for 0.5-1.5 Hz, where an EEG-like
 PSD (power falling as 1/f) drops steeply, and delta then comes out about
 13 percent too low. Longer pieces put the points closer together:
 \code{eeg_band_power(eeg, window_length = 4)} gives points every 0.25 Hz.
+
+Method "fft". \code{eeg_fft()} gives, at each frequency point, the power
+of the wave there (uV^2): a 20 uV sine reads 200 uV^2 at its frequency,
+however long the recording is. These values are not power per Hz, so they
+cannot be added up over a band as they are: multiplied by the Hz each
+point stands for, the same sine would give an alpha total of 75, 30 and
+7.5 uV^2 for recordings of 4, 10 and 40 s (with the default "hann" window)
+instead of 200 uV^2, because the points come closer together as the
+recording gets longer. With \code{method = "fft"} the values are
+therefore turned into power per Hz first, from the same single FFT of the
+whole recording (the "density" scaling of SciPy's periodogram), and the
+alpha total is 200 uV^2 at every length. \code{eeg_fft()} itself still
+gives the power at each point; its options (\code{window}, \code{n_fft},
+\code{remove_dc}, \code{per_epoch}) can be given through \code{...}. Because the whole
+recording is one piece, nothing is averaged: for noise-like signals the
+numbers vary more than with Welch, which averages many pieces. A spectrum
+already made with \code{eeg_fft()} is not accepted (it stops with a
+message): it does not record how many real samples went into it, so it
+cannot be turned into power per Hz.
 }
 \examples{
 \dontrun{

@@ -1791,15 +1791,37 @@ eeg_multitaper <- function(input_obj,
 #' 13 percent too low. Longer pieces put the points closer together:
 #' \code{eeg_band_power(eeg, window_length = 4)} gives points every 0.25 Hz.
 #'
-#' @param input_obj An \code{eeg_spectrum} object (output of \code{eeg_fft()},
-#'   \code{eeg_psd_welch()}, or \code{eeg_multitaper()}), or a raw 'eeg',
+#' Method "fft". \code{eeg_fft()} gives, at each frequency point, the power
+#' of the wave there (uV^2): a 20 uV sine reads 200 uV^2 at its frequency,
+#' however long the recording is. These values are not power per Hz, so they
+#' cannot be added up over a band as they are: multiplied by the Hz each
+#' point stands for, the same sine would give an alpha total of 75, 30 and
+#' 7.5 uV^2 for recordings of 4, 10 and 40 s (with the default "hann" window)
+#' instead of 200 uV^2, because the points come closer together as the
+#' recording gets longer. With \code{method = "fft"} the values are
+#' therefore turned into power per Hz first, from the same single FFT of the
+#' whole recording (the "density" scaling of SciPy's periodogram), and the
+#' alpha total is 200 uV^2 at every length. \code{eeg_fft()} itself still
+#' gives the power at each point; its options (\code{window}, \code{n_fft},
+#' \code{remove_dc}, \code{per_epoch}) can be given through \code{...}. Because the whole
+#' recording is one piece, nothing is averaged: for noise-like signals the
+#' numbers vary more than with Welch, which averages many pieces. A spectrum
+#' already made with \code{eeg_fft()} is not accepted (it stops with a
+#' message): it does not record how many real samples went into it, so it
+#' cannot be turned into power per Hz.
+#'
+#' @param input_obj An \code{eeg_spectrum} object (output of
+#'   \code{eeg_psd_welch()} or \code{eeg_multitaper()}; not of
+#'   \code{eeg_fft()}, see "Method fft" in Details), or a raw 'eeg',
 #'   'eeg_epochs', or 'eeg_evoked' object.
 #' @param bands A named list where each element is \code{c(low_hz, high_hz)}.
 #'   Defaults to the five canonical EEG bands. Custom example:
 #'   \code{list(low_alpha = c(8, 10), high_alpha = c(10, 13))}.
 #' @param method  Character. Method used when \code{input_obj} is a raw EEG
 #'   object: "welch" (default), "fft", or "multitaper". Ignored when
-#'   \code{input_obj} is already an \code{eeg_spectrum}.
+#'   \code{input_obj} is already an \code{eeg_spectrum}. "fft" uses one FFT
+#'   of the whole recording, turned into power per Hz (see "Method fft" in
+#'   Details).
 #' @param relative Logical. If TRUE, return relative band power (the total of
 #'   each band divided by the sum of the totals of all requested bands).
 #'   Works with \code{measure = "total"} only. Default: FALSE (absolute
@@ -1870,6 +1892,18 @@ eeg_band_power <- function(input_obj,
          paste(valid_raw, collapse = ", "), ".", call. = FALSE)
   }
   
+  # A spectrum made with eeg_fft() holds the power at each frequency point
+  # (uV^2), not power per Hz, so it cannot be added up over a band. It does
+  # not record how many real samples went into it (zeros may have been added
+  # with n_fft), so it cannot be turned into power per Hz here either.
+  if (input_class == "eeg_spectrum" && identical(input_obj$method, "fft")) {
+    stop("This spectrum was made with eeg_fft(): its values are the power at ",
+         "each frequency point (uV^2), not power per Hz, so they cannot be ",
+         "added up over a band. Give the EEG data itself with ",
+         "method = \"fft\", or a spectrum from eeg_psd_welch() or ",
+         "eeg_multitaper().", call. = FALSE)
+  }
+
   if (!is.list(bands) || length(bands) == 0) {
     stop("bands must be a non-empty named list of c(low_hz, high_hz) pairs.",
          call. = FALSE)
@@ -1901,7 +1935,35 @@ eeg_band_power <- function(input_obj,
   } else {
     spectrum_obj <- input_obj
   }
-  
+
+  # ========== METHOD "fft": FROM POWER AT EACH POINT TO POWER PER HZ ==========
+  # eeg_fft() gives, at each frequency point, the power of the wave there
+  # (uV^2): a 20 uV sine reads 200 uV^2 at its frequency, however long the
+  # recording is. Adding up a band multiplies each value by the Hz its point
+  # stands for, and that needs power per Hz (uV^2/Hz), which is what Welch
+  # and multitaper give. So the values are turned into power per Hz here,
+  # from the same single FFT of the whole recording (of the epoch average or
+  # of each epoch with per_epoch = TRUE, of each condition): multiplied by
+  # sum(w)^2 / (sampling rate x sum(w^2)), where w is the window over the
+  # real samples. eeg_fft() divides by sum(w)^2 (the "spectrum" scaling of
+  # SciPy's periodogram); this turns it into the "density" scaling, which
+  # divides by sampling rate x sum(w^2). eeg_fft() itself is not changed.
+  if (input_class != "eeg_spectrum" && method == "fft") {
+    n_samp    <- switch(input_class,
+                        eeg        = ncol(input_obj$data),
+                        eeg_epochs = dim(input_obj$data)[2L],
+                        eeg_evoked = ncol(input_obj$evoked[[1L]]))
+    # eeg_fft() uses only the first n_fft samples when n_fft is shorter
+    n_real    <- min(spectrum_obj$n_fft, n_samp)
+    w         <- .make_window(n_real, spectrum_obj$window_type)
+    to_per_hz <- sum(w)^2 / (spectrum_obj$sampling_rate * sum(w^2))
+    if (is.list(spectrum_obj$power)) {
+      spectrum_obj$power <- lapply(spectrum_obj$power, function(m) m * to_per_hz)
+    } else {
+      spectrum_obj$power <- spectrum_obj$power * to_per_hz
+    }
+  }
+
   freqs      <- spectrum_obj$frequencies
   band_names <- names(bands)
   

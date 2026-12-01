@@ -222,7 +222,7 @@ The rare stimulus produces the P3 peak around 300 ms that was built into the sim
 ```{r topography}
 power <- eeg_band_power(repaired, verbose = FALSE)
 plot_topography(repaired, values = setNames(power$alpha, power$channel),
-                main = "Alpha power (8-13 Hz)")
+                main = "Alpha power (8-12 Hz)")
 ```
 
 The alpha power is highest over the back of the head, as simulated.

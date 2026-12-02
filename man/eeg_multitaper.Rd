@@ -15,6 +15,7 @@ eeg_multitaper(
   fmax = NULL,
   remove_dc = TRUE,
   low_bias = TRUE,
+  reject_by_annotation = TRUE,
   verbose = TRUE
 )
 }
@@ -66,6 +67,17 @@ with low ratios leak energy from outside the target band, biasing the
 PSD estimate. Keeping only well-concentrated tapers reduces bias at a small
 variance cost (fewer tapers = slightly less averaging). The tapers that
 are kept are averaged with their ratios as weights.}
+
+\item{reject_by_annotation}{Logical. Only used for continuous 'eeg' input.
+If TRUE (default), every sample covered by an annotation whose
+description starts with "bad" (any case, e.g. "BAD_peak" from
+\code{\link{annotate_amplitude}}) is left out: the segments are laid out
+only inside the clean stretches between those annotations, and a clean
+stretch shorter than one segment is not used. The annotation's channel
+column is ignored: a bad stretch is left out for every channel, the same
+rule \code{\link{eeg_psd_welch}} uses. It is an error when every sample is
+bad, or when no clean stretch is as long as one segment. FALSE uses every
+sample. See "Bad annotations" in Details.}
 
 \item{verbose}{Logical. Print processing summary. Default: TRUE.}
 }
@@ -149,6 +161,25 @@ frequency band differs much less between the two (by about 7 percent for
 8-12 Hz in the same test). \code{$segment_length} in the result is the
 length that was actually used.
 
+Bad annotations. For 'eeg' input, every sample inside an annotation whose
+description starts with "bad" (any case) is left out, the same way
+\code{\link{eeg_psd_welch}} does it (see \code{reject_by_annotation}). The
+recording is split into the clean stretches between the bad ones, segments
+of \code{segment_length} seconds (with \code{overlap}) are laid out inside
+each clean stretch, and every segment counts the same in the average. A
+clean stretch shorter than one segment holds no whole segment and is not
+used: the tapers are made for one segment length, so a shorter piece cannot
+be analysed with them (\code{eeg_psd_welch()} can analyse a shorter piece,
+multitaper cannot). Without a bad annotation the segments are exactly the
+same as before. An example: 12 s at 512 Hz with a 10 Hz wave of 20 uV, noise
+(SD 5 uV) and two movement artefacts of 0.5 s (a 3 Hz wave of 400 uV, at 4.0
+and 5.0 s) marked "BAD_movement". The delta total (0-4 Hz) was 0.49 uV^2
+with the marked stretches left out (the same recording without the
+artefacts gives 0.45 uV^2) and 5610 uV^2 without leaving them out
+(\code{reject_by_annotation = FALSE}), more than 10000 times too much.
+Other EEG software cannot do this with multitaper at all: it stops with an
+error when a recording has bad annotations.
+
 The result is a power spectral density in uV^2 per Hz, the same unit as
 \code{\link{eeg_psd_welch}}: adding it up over all frequencies (each value
 times the frequency step) gives back the power of the signal (the mean of
@@ -169,6 +200,10 @@ adds up to 200 uV^2 at any sampling rate.
 
   # Epochs: the PSD of the averaged wave, only what is locked in time
   psd_locked <- eeg_multitaper(epochs, per_epoch = FALSE)
+
+  # Continuous EEG: stretches marked "bad" are left out (the default); use
+  # every sample, also inside the "bad" annotations
+  psd_all <- eeg_multitaper(eeg, reject_by_annotation = FALSE)
 }
 
 }

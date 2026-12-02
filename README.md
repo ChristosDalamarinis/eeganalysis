@@ -47,7 +47,7 @@ Version 0.0.0.9000 — under active development. Currently reads BioSemi `.bdf` 
 | ICA artifact removal (fit, auto-detect, exclude, apply) | `fit_ica()`, `find_bads_eog()`, `find_bads_ecg()`, `find_bads_muscle()`, `apply_ica()` | ✅ |
 | EOG regression (fast alternative to ICA for eye artifacts; continuous and epoched data) | `fit_eog_regression()`, `apply_eog_regression()`, `subtract_evoked()` | ✅ |
 | Epoching & visualization | `epoch_eeg()`, `plot_epochs()` | ✅ |
-| Spectral analysis | `eeg_fft()`, `eeg_psd_welch()`, `eeg_band_power()` | ✅ |
+| Spectral analysis (amplitude, power and phase by FFT; power per Hz by Welch's method or by multitaper; power in the delta, theta, alpha, beta and gamma bands or in bands of your own; continuous, epoched and evoked data; brain channels by default, with `channels` and `exclude` to choose others; "bad" stretches left out of the Welch and multitaper estimates) | `eeg_fft()`, `eeg_psd_welch()`, `eeg_multitaper()`, `eeg_band_power()` | ✅ |
 | Hilbert transform (amplitude envelope or phase of each channel; continuous and epoched data) | `apply_hilbert()` | ✅ |
 | Topography & montage | `plot_topography()`, `create_montage()`, `read_custom_montage()` | ✅ |
 | Current source density (reference-free surface Laplacian; continuous and epoched data) | `compute_csd()` | ✅ |
@@ -115,6 +115,14 @@ eeg_data <- apply_ica(ica, eeg_data)
 
 ``` r
 epochs <- epoch_eeg(eeg_data, events = c(1, 2), tmin = -0.2, tmax = 0.8)
+```
+
+### Look at the spectrum
+
+``` r
+psd        <- eeg_psd_welch(eeg_data)                     # power per Hz of the brain channels
+bands      <- eeg_band_power(eeg_data, exclude = "bads")  # delta, theta, alpha, beta, gamma; channels marked bad left out
+everything <- eeg_psd_welch(eeg_data, channels = "all")   # every row, the eye and trigger rows too
 ```
 
 ## Contributing
@@ -269,11 +277,11 @@ eeganalysis
 │   ├── erp_analysis.R                       ← ERP averaging (in development)
 │   │   └── average_epochs()                 ← Average epochs into an ERP
 │   │
-│   ├── fourier.R                            ← Spectral analysis
-│   │   ├── eeg_fft()                        ← One-sided FFT spectrum
-│   │   ├── eeg_psd_welch()                  ← Welch's method PSD
-│   │   ├── eeg_multitaper()                 ← Multitaper (DPSS) PSD
-│   │   ├── eeg_band_power()                 ← Band-limited power
+│   ├── fourier.R                            ← Spectral analysis of continuous, epoched and evoked data (brain channels by default; `channels` and `exclude` choose others)
+│   │   ├── eeg_fft()                        ← One-sided FFT spectrum: amplitude, power and phase, corrected for the window
+│   │   ├── eeg_psd_welch()                  ← Welch's method: power per Hz, leaves out "bad" stretches
+│   │   ├── eeg_multitaper()                 ← Multitaper (DPSS): power per Hz, leaves out "bad" stretches
+│   │   ├── eeg_band_power()                 ← Power in delta, theta, alpha, beta, gamma or your own bands: total or average, absolute or relative
 │   │   └── print.eeg_spectrum()             ← Display spectrum object nicely
 │   │
 │   ├── hilbert.R                            ← Hilbert transform (envelope and phase)
@@ -287,7 +295,7 @@ eeganalysis
 │   │
 │   └── imports.R                            ← Centralized @importFrom declarations
 │
-├── man/                                     ← Auto-generated help files (215, one per exported/internal function)
+├── man/                                     ← Auto-generated help files (214, one per exported/internal function)
 │   ├── new_eeg.Rd
 │   ├── read_bdf_native.Rd
 │   ├── find_bad_channels.Rd
@@ -296,7 +304,7 @@ eeganalysis
 │   ├── apply_ica.Rd
 │   └── ...Rd                                ← Remaining help files
 │
-├── tests/testthat/                          ← Unit tests (testthat, one file per module, 32 total)
+├── tests/testthat/                          ← Unit tests (testthat, one file per module, 49 total)
 │   ├── test-read_bdf_native.R
 │   ├── test-ica1.R
 │   ├── test-bad_channels.R

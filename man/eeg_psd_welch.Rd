@@ -16,6 +16,8 @@ eeg_psd_welch(
   remove_dc = TRUE,
   average = c("mean", "median"),
   reject_by_annotation = TRUE,
+  channels = "eeg",
+  exclude = character(0),
   verbose = TRUE
 )
 }
@@ -99,6 +101,16 @@ for every channel, the same rule \code{\link{fit_ica}} and
 'eeg_evoked' input are not affected (\code{\link{epoch_eeg}} already
 drops epochs that touch a bad stretch).}
 
+\item{channels}{Character or numeric. Which rows get a spectrum: channel
+types (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for
+every row), channel names, or row numbers. Names and types are not mixed
+in one call. See Details.}
+
+\item{exclude}{Character or NULL. Channels to leave out although
+\code{channels} picked them: channel names, and \code{"bads"} for the
+channels in \code{input_obj$bads}. Default: nothing is left out (a channel
+marked bad still gets a spectrum). See Details.}
+
 \item{verbose}{Logical. Print processing summary. Default: TRUE.}
 }
 \value{
@@ -145,6 +157,25 @@ and nothing warns you.
 
 For continuous 'eeg' input, stretches marked with a "bad" annotation are
 left out by default (see \code{reject_by_annotation}).
+
+Which channels get a spectrum. By default only the channels of type "eeg"
+(\code{input_obj$channel_types}, see \code{\link{set_channel_types}}): the
+eye, heart, muscle, misc and status rows are left out, because they are not
+brain signals and would mix into every table or average made from the
+result. Channels marked bad stay in by default, so that they can still be
+looked at. \code{channels = "all"} gives every row. \code{channels} also
+takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
+row numbers, with the same rules as the \code{channels} of
+\code{\link{eeg_bandpass}}; the rows come out in the order of the data
+table. \code{exclude} leaves channels out although \code{channels} picked
+them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
+channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
+marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The
+default gives 3 rows (C3, Cz, C4), \code{exclude = "bads"} gives 2 (C3, Cz)
+and \code{channels = "all"} gives all 7. An object without stored channel
+types (built by hand) counts every channel as "eeg" except one named
+"Status". With \code{verbose = TRUE} a message names the channels that were
+left out.
 }
 \examples{
 \dontrun{

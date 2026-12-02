@@ -32,8 +32,10 @@ interest. The amplitudes are corrected for the window (see
 Details).}
 
 \item{per_epoch}{Logical. Only relevant for 'eeg_epochs' input. If TRUE,
-compute FFT per epoch and store results in $epoch_power.
-Default: FALSE.}
+compute FFT per epoch and store results in $epoch_power
+(total power, no phase). If FALSE (default), average the
+epochs first and take the FFT of the averaged wave (only
+what is locked in time, with phase). See Details.}
 
 \item{fmin}{Numeric. Lower frequency bound in Hz for the returned
 spectrum (default: 0). Must be >= 0 and less than fmax.}
@@ -65,10 +67,22 @@ For 'eeg_epochs' input the behaviour is controlled by \code{per_epoch}:
 \itemize{
 \item FALSE (default): epochs are averaged in the time domain first
 (equivalent to FFT of the ERP), suitable for phase-locked activity.
+Only what is locked in time to the epoch is left; waves that start
+at a different moment in each epoch cancel out. The result has
+\code{$phase}.
 \item TRUE: FFT is computed per epoch; the mean power across epochs is
 stored in \code{$power} and individual epoch power in
-\code{$epoch_power} (3-D array).
+\code{$epoch_power} (3-D array). This is the total power in the
+epochs, but there is no \code{$phase} (it is NULL), because a mean
+of phases of waves that start at different moments means nothing.
 }
+\code{eeg_fft()} keeps \code{per_epoch = FALSE} as its default because of
+the phase. The PSD functions \code{\link{eeg_psd_welch}} and
+\code{\link{eeg_multitaper}}, and \code{\link{eeg_band_power}}, default to
+\code{per_epoch = TRUE}: for epochs of resting data, or of any activity
+that is not locked in time to the epoch, \code{per_epoch = FALSE} gives a
+result close to the noise floor (see "Epochs: two ways" in
+\code{\link{eeg_psd_welch}}).
 For 'eeg_evoked' input one spectrum is computed per condition.
 
 Units. \code{$amplitude} is the height (peak value) of each wave in uV: a
@@ -92,7 +106,10 @@ power in frequency bands use \code{\link{eeg_psd_welch}} or
   # Continuous EEG
   spec <- eeg_fft(eeg, window = "hann")
 
-  # Epoched data - per-epoch power (e.g. for induced oscillations)
+  # Epoched data - FFT of the averaged wave (what is locked in time, with phase)
+  spec <- eeg_fft(epochs)
+
+  # Epoched data - total power per epoch (no phase)
   spec <- eeg_fft(epochs, per_epoch = TRUE)
 
   # Evoked (condition-wise spectra)

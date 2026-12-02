@@ -134,6 +134,104 @@
 }
 
 
+# Which rows get a spectrum (plain comments, no help page).
+#
+# eeg_fft(), eeg_psd_welch(), eeg_multitaper() and eeg_band_power() take two
+# settings that say which channels get a spectrum:
+#
+#   channels  Which rows to use. The default "eeg" keeps the rows of type
+#             "eeg" (input_obj$channel_types), so the eye, heart, muscle, misc
+#             and status rows are left out. "all" keeps every row. A character
+#             vector can also hold channel names ("Cz") or other types
+#             ("eog"), and a numeric vector row numbers: the same rules as the
+#             'channels' of eeg_bandpass() (names and types are not mixed in
+#             one call). The rows come out in the order of the data table.
+#   exclude   Channels to leave out although 'channels' picked them: channel
+#             names, and "bads" for the ones in input_obj$bads. The default
+#             leaves nothing out, so a channel marked bad still gets a spectrum.
+#
+# An object with no channel_types (one built by hand) counts every channel as
+# "eeg" except one named "Status" (.types_of()), so nothing changes for it.
+#
+# The function cuts the input object down to the rows that are used, so the
+# code of each branch below works on those rows only (a NaN in a channel that
+# is left out gives no warning, and costs no time). eeg_band_power() given an
+# eeg_spectrum cuts nothing: the channels were chosen when that spectrum was
+# made.
+#
+# Returns the (cut) input object. With verbose = TRUE, a message names the
+# channels that were left out.
+.select_spectrum_channels <- function(input_obj, channels, exclude, fn_name,
+                                      verbose) {
+  chan_names <- input_obj$channels
+  n_ch       <- length(chan_names)
+  if (n_ch == 0L) return(input_obj)    # no names to choose from
+
+  if (!(is.character(channels) || is.numeric(channels)) ||
+      length(channels) == 0L || anyNA(channels)) {
+    stop("channels must be channel names, channel types (\"eeg\", \"eog\", ",
+         "..., or \"all\") or row numbers. The default is \"eeg\"; use ",
+         "\"all\" for every row.", call. = FALSE)
+  }
+  if (!is.null(exclude) && (!is.character(exclude) || anyNA(exclude))) {
+    stop("exclude must be NULL, character(0), \"bads\" or a character ",
+         "vector of channel names.", call. = FALSE)
+  }
+
+  # The rows asked for. .resolve_filter_channels() only reads the number of
+  # rows, the names and the types, so a stand-in object is enough (an epochs
+  # or evoked object has no 2-D $data).
+  stand_in <- list(data          = matrix(0, nrow = n_ch, ncol = 1L),
+                   channels      = chan_names,
+                   channel_types = input_obj$channel_types)
+  keep <- sort(unique(.resolve_filter_channels(stand_in, channels)))
+
+  # The rows left out although they were asked for
+  if (length(exclude) > 0L) {
+    unknown <- setdiff(exclude, c("bads", chan_names))
+    if (length(unknown) > 0L) {
+      stop("exclude: channel(s) not found: ", paste(unknown, collapse = ", "),
+           ". exclude takes \"bads\" or channel names.", call. = FALSE)
+    }
+    out_names <- c(setdiff(exclude, "bads"),
+                   if ("bads" %in% exclude) as.character(input_obj$bads))
+    keep <- keep[!(chan_names[keep] %in% out_names)]
+  }
+  if (length(keep) == 0L) {
+    stop("No channel is left to analyse after 'channels' and 'exclude'. ",
+         "Choose other channels, or use channels = \"all\".", call. = FALSE)
+  }
+
+  left_out <- setdiff(seq_len(n_ch), keep)
+  if (length(left_out) == 0L) return(input_obj)
+
+  if (verbose) {
+    message(fn_name, "(): ", length(keep), " of ", n_ch, " channels used. ",
+            "Left out: ", .name_list(chan_names[left_out]), ".",
+            if (identical(channels, "eeg") && length(exclude) == 0L)
+              " (channels = \"all\" keeps every row.)" else "")
+  }
+
+  # Cut the data down to the rows that are used
+  input_class <- class(input_obj)[1L]
+  if (input_class == "eeg") {
+    input_obj$data <- input_obj$data[keep, , drop = FALSE]
+  } else if (input_class == "eeg_epochs") {
+    if (!is.null(input_obj$data)) {
+      input_obj$data <- input_obj$data[keep, , , drop = FALSE]
+    }
+  } else if (input_class == "eeg_evoked") {
+    input_obj$evoked <- lapply(input_obj$evoked,
+                               function(m) m[keep, , drop = FALSE])
+  }
+  input_obj$channels <- chan_names[keep]
+  if (length(input_obj$channel_types) == n_ch) {
+    input_obj$channel_types <- input_obj$channel_types[keep]
+  }
+  input_obj
+}
+
+
 #' Validate and resolve fmin / fmax against the Nyquist frequency
 #'
 #' @param fmin Numeric. Lower frequency bound in Hz (>= 0).
@@ -458,6 +556,25 @@
 #' power in frequency bands use \code{\link{eeg_psd_welch}} or
 #' \code{\link{eeg_multitaper}}.
 #'
+#' Which channels get a spectrum. By default only the channels of type "eeg"
+#' (\code{input_obj$channel_types}, see \code{\link{set_channel_types}}): the
+#' eye, heart, muscle, misc and status rows are left out, because they are not
+#' brain signals and would mix into every table or average made from the
+#' result. Channels marked bad stay in by default, so that they can still be
+#' looked at. \code{channels = "all"} gives every row. \code{channels} also
+#' takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
+#' row numbers, with the same rules as the \code{channels} of
+#' \code{\link{eeg_bandpass}}; the rows come out in the order of the data
+#' table. \code{exclude} leaves channels out although \code{channels} picked
+#' them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
+#' channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
+#' marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The
+#' default gives 3 rows (C3, Cz, C4), \code{exclude = "bads"} gives 2 (C3, Cz)
+#' and \code{channels = "all"} gives all 7. An object without stored channel
+#' types (built by hand) counts every channel as "eeg" except one named
+#' "Status". With \code{verbose = TRUE} a message names the channels that were
+#' left out.
+#'
 #' @param input_obj An object of class 'eeg', 'eeg_epochs', or 'eeg_evoked'.
 #' @param n_fft     Integer or NULL. FFT length. NULL (default) uses the signal
 #'                  length. A larger value adds zeros after the window: the
@@ -484,6 +601,15 @@
 #'                  samples that are used before applying the window. This
 #'                  prevents DC energy from leaking into adjacent
 #'                  low-frequency bins.
+#' @param channels  Character or numeric. Which rows get a spectrum: channel
+#'                  types (\code{"eeg"} (default), \code{"eog"}, ..., or
+#'                  \code{"all"} for every row), channel names, or row numbers.
+#'                  Names and types are not mixed in one call. See Details.
+#' @param exclude   Character or NULL. Channels to leave out although
+#'                  \code{channels} picked them: channel names, and
+#'                  \code{"bads"} for the channels in \code{input_obj$bads}.
+#'                  Default: nothing is left out (a channel marked bad still
+#'                  gets a spectrum). See Details.
 #' @param verbose   Logical. Print a processing summary. Default: TRUE.
 #'
 #' @return An object of class 'eeg_spectrum'. See module header for full field
@@ -516,6 +642,8 @@ eeg_fft <- function(input_obj,
                     fmin      = 0,
                     fmax      = NULL,
                     remove_dc = TRUE,
+                    channels  = "eeg",
+                    exclude   = character(0),
                     verbose   = TRUE) {
   
   window      <- match.arg(window)
@@ -532,6 +660,13 @@ eeg_fft <- function(input_obj,
     stop("n_fft must be a positive integer or NULL.", call. = FALSE)
   }
   
+  # ========== WHICH CHANNELS GET A SPECTRUM ==========
+  # Only the rows of type "eeg" unless 'channels' and 'exclude' say otherwise.
+  # The object is cut down here, so every branch below works on the rows that
+  # are used and on nothing else (see .select_spectrum_channels()).
+  input_obj <- .select_spectrum_channels(input_obj, channels, exclude,
+                                         "eeg_fft", verbose)
+
   # ========== DISPATCH: eeg ==========
   if (input_class == "eeg") {
     
@@ -884,6 +1019,25 @@ eeg_fft <- function(input_obj,
 #' For continuous 'eeg' input, stretches marked with a "bad" annotation are
 #' left out by default (see \code{reject_by_annotation}).
 #'
+#' Which channels get a spectrum. By default only the channels of type "eeg"
+#' (\code{input_obj$channel_types}, see \code{\link{set_channel_types}}): the
+#' eye, heart, muscle, misc and status rows are left out, because they are not
+#' brain signals and would mix into every table or average made from the
+#' result. Channels marked bad stay in by default, so that they can still be
+#' looked at. \code{channels = "all"} gives every row. \code{channels} also
+#' takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
+#' row numbers, with the same rules as the \code{channels} of
+#' \code{\link{eeg_bandpass}}; the rows come out in the order of the data
+#' table. \code{exclude} leaves channels out although \code{channels} picked
+#' them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
+#' channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
+#' marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The
+#' default gives 3 rows (C3, Cz, C4), \code{exclude = "bads"} gives 2 (C3, Cz)
+#' and \code{channels = "all"} gives all 7. An object without stored channel
+#' types (built by hand) counts every channel as "eeg" except one named
+#' "Status". With \code{verbose = TRUE} a message names the channels that were
+#' left out.
+#'
 #' @param input_obj     An object of class 'eeg', 'eeg_epochs', or 'eeg_evoked'.
 #' @param window_length Numeric or NULL. Segment length in seconds. NULL
 #'   (default) uses segments of \code{n_fft} samples when \code{n_fft} is
@@ -952,6 +1106,14 @@ eeg_fft <- function(input_obj,
 #'   \code{\link{epoch_eeg}} use. FALSE uses every sample. 'eeg_epochs' and
 #'   'eeg_evoked' input are not affected (\code{\link{epoch_eeg}} already
 #'   drops epochs that touch a bad stretch).
+#' @param channels  Character or numeric. Which rows get a spectrum: channel
+#'   types (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for
+#'   every row), channel names, or row numbers. Names and types are not mixed
+#'   in one call. See Details.
+#' @param exclude   Character or NULL. Channels to leave out although
+#'   \code{channels} picked them: channel names, and \code{"bads"} for the
+#'   channels in \code{input_obj$bads}. Default: nothing is left out (a channel
+#'   marked bad still gets a spectrum). See Details.
 #' @param verbose   Logical. Print processing summary. Default: TRUE.
 #'
 #' @return An object of class 'eeg_spectrum'. \code{$power} contains the PSD
@@ -993,6 +1155,8 @@ eeg_psd_welch <- function(input_obj,
                           remove_dc     = TRUE,
                           average       = c("mean", "median"),
                           reject_by_annotation = TRUE,
+                          channels      = "eeg",
+                          exclude       = character(0),
                           verbose       = TRUE) {
 
   window      <- match.arg(window)
@@ -1027,6 +1191,13 @@ eeg_psd_welch <- function(input_obj,
       is.na(reject_by_annotation)) {
     stop("reject_by_annotation must be TRUE or FALSE.", call. = FALSE)
   }
+
+  # ========== WHICH CHANNELS GET A SPECTRUM ==========
+  # Only the rows of type "eeg" unless 'channels' and 'exclude' say otherwise.
+  # The object is cut down here, so every branch below works on the rows that
+  # are used and on nothing else (see .select_spectrum_channels()).
+  input_obj <- .select_spectrum_channels(input_obj, channels, exclude,
+                                         "eeg_psd_welch", verbose)
   
   # ========== INTERNAL WELCH WORKER ==========
   # Computes Welch PSD for a single channel time series x.
@@ -1473,6 +1644,25 @@ eeg_psd_welch <- function(input_obj,
 #' wave of 20 uV has a power of 20^2 / 2 = 200 uV^2, and its multitaper PSD
 #' adds up to 200 uV^2 at any sampling rate.
 #'
+#' Which channels get a spectrum. By default only the channels of type "eeg"
+#' (\code{input_obj$channel_types}, see \code{\link{set_channel_types}}): the
+#' eye, heart, muscle, misc and status rows are left out, because they are not
+#' brain signals and would mix into every table or average made from the
+#' result. Channels marked bad stay in by default, so that they can still be
+#' looked at. \code{channels = "all"} gives every row. \code{channels} also
+#' takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
+#' row numbers, with the same rules as the \code{channels} of
+#' \code{\link{eeg_bandpass}}; the rows come out in the order of the data
+#' table. \code{exclude} leaves channels out although \code{channels} picked
+#' them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
+#' channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
+#' marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The
+#' default gives 3 rows (C3, Cz, C4), \code{exclude = "bads"} gives 2 (C3, Cz)
+#' and \code{channels = "all"} gives all 7. An object without stored channel
+#' types (built by hand) counts every channel as "eeg" except one named
+#' "Status". With \code{verbose = TRUE} a message names the channels that were
+#' left out.
+#'
 #' @param input_obj      An object of class 'eeg', 'eeg_epochs', or 'eeg_evoked'.
 #' @param time_bandwidth Numeric. Time-bandwidth product NW (default: 4).
 #'   Controls bias-variance trade-off. Larger values = more smoothing.
@@ -1521,6 +1711,14 @@ eeg_psd_welch <- function(input_obj,
 #'   rule \code{\link{eeg_psd_welch}} uses. It is an error when every sample is
 #'   bad, or when no clean stretch is as long as one segment. FALSE uses every
 #'   sample. See "Bad annotations" in Details.
+#' @param channels       Character or numeric. Which rows get a spectrum:
+#'   channel types (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"}
+#'   for every row), channel names, or row numbers. Names and types are not
+#'   mixed in one call. See Details.
+#' @param exclude        Character or NULL. Channels to leave out although
+#'   \code{channels} picked them: channel names, and \code{"bads"} for the
+#'   channels in \code{input_obj$bads}. Default: nothing is left out (a channel
+#'   marked bad still gets a spectrum). See Details.
 #' @param verbose        Logical. Print processing summary. Default: TRUE.
 #'
 #' @return An object of class 'eeg_spectrum'. Output units are uV^2/Hz.
@@ -1567,6 +1765,8 @@ eeg_multitaper <- function(input_obj,
                            remove_dc      = TRUE,
                            low_bias       = TRUE,
                            reject_by_annotation = TRUE,
+                           channels       = "eeg",
+                           exclude        = character(0),
                            verbose        = TRUE) {
   
   valid_cls   <- c("eeg", "eeg_epochs", "eeg_evoked")
@@ -1608,6 +1808,13 @@ eeg_multitaper <- function(input_obj,
       is.na(reject_by_annotation)) {
     stop("reject_by_annotation must be TRUE or FALSE.", call. = FALSE)
   }
+
+  # ========== WHICH CHANNELS GET A SPECTRUM ==========
+  # Only the rows of type "eeg" unless 'channels' and 'exclude' say otherwise.
+  # The object is cut down here, so every branch below works on the rows that
+  # are used and on nothing else (see .select_spectrum_channels()).
+  input_obj <- .select_spectrum_channels(input_obj, channels, exclude,
+                                         "eeg_multitaper", verbose)
   
   # ========== DISPATCH: eeg ==========
   if (input_class == "eeg") {
@@ -2142,6 +2349,20 @@ eeg_multitaper <- function(input_obj,
 #' \code{relative = TRUE}; given without it, the function warns and gives the
 #' totals in uV^2.
 #'
+#' Which channels. A raw 'eeg', 'eeg_epochs' or 'eeg_evoked' object gets a
+#' row for the channels of type "eeg" only (\code{input_obj$channel_types}, see
+#' \code{\link{set_channel_types}}), because the eye, heart, muscle, misc and
+#' status rows are not brain signals and spoil any average or map made from
+#' the table: in a test with three brain channels and a trigger row of 0 and
+#' 255, the delta total was 0.2 to 0.3 uV^2 in the brain channels and 15400
+#' uV^2 in the trigger row. Channels marked bad stay in by default.
+#' \code{channels = "all"} gives every row; \code{channels} also takes channel
+#' names, other types and row numbers, and \code{exclude = "bads"} leaves out
+#' the channels in \code{input_obj$bads} (see \code{\link{eeg_psd_welch}} for
+#' the rules). Both are handed to the function that makes the spectrum, so
+#' they have no effect on an \code{eeg_spectrum} given as input (the function
+#' warns): choose the channels when that spectrum is made.
+#'
 #' @param input_obj An \code{eeg_spectrum} object (output of
 #'   \code{eeg_psd_welch()} or \code{eeg_multitaper()}; not of
 #'   \code{eeg_fft()}, see "Method fft" in Details), or a raw 'eeg',
@@ -2177,6 +2398,15 @@ eeg_multitaper <- function(input_obj,
 #'   Given without \code{relative = TRUE} it is ignored, with a warning. See
 #'   "Relative power" in Details, with an example and what follows from the
 #'   choice.
+#' @param channels Character or numeric. Which rows get a band power: channel
+#'   types (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for
+#'   every row), channel names, or row numbers. Names and types are not mixed
+#'   in one call. Used when \code{input_obj} is a raw EEG object; ignored, with
+#'   a warning, for an \code{eeg_spectrum}. See "Which channels" in Details.
+#' @param exclude  Character or NULL. Channels to leave out although
+#'   \code{channels} picked them: channel names, and \code{"bads"} for the
+#'   channels in \code{input_obj$bads}. Default: nothing is left out (a channel
+#'   marked bad still gets a row). Used and ignored like \code{channels}.
 #' @param ...      Additional arguments passed to the underlying spectral
 #'   function when \code{input_obj} is a raw EEG object (e.g. window_length,
 #'   \code{per_epoch} for epochs: TRUE by default, see "Epochs" in Details, or
@@ -2228,6 +2458,11 @@ eeg_multitaper <- function(input_obj,
 #'   bands_wide <- list(delta = c(0.5, 4), theta = c(4, 8), alpha = c(8, 13),
 #'                      beta = c(13, 30), gamma = c(30, 100))
 #'   bp_wide <- eeg_band_power(eeg, bands = bands_wide)
+#'
+#'   # Channels: by default only the brain channels (type "eeg") get a row.
+#'   # Leave out the ones marked bad as well, or keep every row
+#'   bp_good <- eeg_band_power(eeg, exclude = "bads")
+#'   bp_all  <- eeg_band_power(eeg, channels = "all")
 #' }
 #'
 #' @seealso \code{\link{eeg_fft}}, \code{\link{eeg_psd_welch}},
@@ -2245,11 +2480,16 @@ eeg_band_power <- function(input_obj,
                            verbose  = TRUE,
                            measure  = c("total", "average"),
                            relative_to = c("bands", "spectrum"),
+                           channels = "eeg",
+                           exclude  = character(0),
                            ...) {
   
   # Did the caller write relative_to themselves? Asked before match.arg(),
   # because missing() no longer tells once the argument has been reassigned.
   relative_to_given <- !missing(relative_to)
+  # Same for channels / exclude: they choose the channels of a spectrum that
+  # is made here, so they mean nothing for a spectrum that is already made.
+  channels_given <- !missing(channels) || !missing(exclude)
   
   method      <- match.arg(method)
   measure     <- match.arg(measure)
@@ -2382,11 +2622,24 @@ eeg_band_power <- function(input_obj,
       dots$per_epoch <- TRUE
     }
     spectrum_obj <- switch(method,
-                           welch      = eeg_psd_welch(input_obj, verbose = verbose, ...),
-                           fft        = do.call(eeg_fft, c(list(input_obj, verbose = verbose), dots)),
-                           multitaper = eeg_multitaper(input_obj, verbose = verbose, ...)
+                           welch      = eeg_psd_welch(input_obj, channels = channels,
+                                                      exclude = exclude,
+                                                      verbose = verbose, ...),
+                           fft        = do.call(eeg_fft, c(list(input_obj,
+                                                                channels = channels,
+                                                                exclude = exclude,
+                                                                verbose = verbose), dots)),
+                           multitaper = eeg_multitaper(input_obj, channels = channels,
+                                                       exclude = exclude,
+                                                       verbose = verbose, ...)
     )
   } else {
+    if (channels_given) {
+      warning("channels and exclude choose the channels of a spectrum that is ",
+              "made here, so they are ignored for a spectrum that is already ",
+              "made. Choose the channels when you make it, with ",
+              "eeg_psd_welch() or eeg_multitaper().", call. = FALSE)
+    }
     spectrum_obj <- input_obj
   }
 

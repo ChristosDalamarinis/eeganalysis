@@ -10,7 +10,7 @@ eeg_multitaper(
   n_tapers = NULL,
   segment_length = 2,
   overlap = 0.5,
-  per_epoch = FALSE,
+  per_epoch = TRUE,
   fmin = 0,
   fmax = NULL,
   remove_dc = TRUE,
@@ -42,8 +42,12 @@ long as the recording, or longer, makes the whole recording one segment
 \item{overlap}{Numeric in [0, 1). Fractional overlap between segments
 for 'eeg' input (default: 0.5). Ignored for epochs/evoked.}
 
-\item{per_epoch}{Logical. For 'eeg_epochs': compute multitaper PSD per
-epoch then average (TRUE), or average epochs first (FALSE). Default: FALSE.}
+\item{per_epoch}{Logical. For 'eeg_epochs': TRUE (default) computes the
+multitaper PSD of each epoch on its own and averages these PSDs (the
+individual PSDs are kept in \code{$epoch_power}); FALSE averages the
+epochs in the time domain first and computes the PSD of the averaged
+wave, which keeps only what is locked in time to the epoch. See "Epochs:
+two ways" in Details.}
 
 \item{fmin}{Numeric. Lower frequency bound in Hz for the returned
 spectrum (default: 0). Must be >= 0 and less than fmax.}
@@ -103,6 +107,32 @@ For 'eeg' input the signal is divided into segments of length
 is computed per segment then averaged. For 'eeg_epochs' input multitaper
 PSD is computed on the full epoch (no segmentation).
 
+Epochs: two ways. For 'eeg_epochs' input the \code{per_epoch} argument
+chooses between two different questions:
+\itemize{
+\item \code{per_epoch = TRUE} (default) makes the multitaper PSD of every
+epoch on its own and then averages these PSDs. Every epoch counts with
+its own size, whatever the moment at which a wave starts in it, so this
+is the total power in the epochs. It is also what other EEG software
+does by default for epochs, and the way to get band power from epochs.
+\item \code{per_epoch = FALSE} averages the epochs into one wave first and
+makes the PSD of that wave. Only what appears at the same moment in
+every epoch is left (for example a brain response locked to a
+stimulus). Waves that start at a different moment in each epoch cancel
+out, like + and -.
+}
+An example with 40 epochs of 2 s, each holding noise (SD 5 uV) and a 10 Hz
+wave that starts at a random moment in each epoch: the alpha PSD (8-12 Hz)
+is 19.83 uV^2/Hz with \code{per_epoch = TRUE} and 1.08 uV^2/Hz with
+\code{per_epoch = FALSE}, about 5 percent. At 30-100 Hz the noise cancels
+as well, and \code{per_epoch = FALSE} keeps about 2 percent, close to
+1 / 40 epochs. If the wave starts at the same moment in every epoch, both
+ways give about the same (19.97 and 19.79 uV^2/Hz). Use
+\code{per_epoch = FALSE} only when the part that is locked in time is what
+you want: for epochs of resting data, or of any activity that is not locked
+in time to the epoch, it gives a result close to the noise floor, and
+nothing warns you.
+
 For 'eeg' input the result depends on \code{segment_length}. Short
 segments (the default, 2 s) give a steady spectrum: W = NW / 2 s = 2 Hz,
 a frequency point every 0.5 Hz, and the average over many segments changes
@@ -134,8 +164,11 @@ adds up to 200 uV^2 at any sampling rate.
   # More smoothing (wider half-bandwidth)
   psd <- eeg_multitaper(eeg, time_bandwidth = 6)
 
-  # Epochs: per-epoch multitaper PSD
-  psd <- eeg_multitaper(epochs, per_epoch = TRUE)
+  # Epochs: the PSD of each epoch, then the average (the default)
+  psd <- eeg_multitaper(epochs)
+
+  # Epochs: the PSD of the averaged wave, only what is locked in time
+  psd_locked <- eeg_multitaper(epochs, per_epoch = FALSE)
 }
 
 }

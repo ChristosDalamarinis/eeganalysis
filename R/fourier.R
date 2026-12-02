@@ -402,10 +402,22 @@
 #' \itemize{
 #'   \item FALSE (default): epochs are averaged in the time domain first
 #'         (equivalent to FFT of the ERP), suitable for phase-locked activity.
+#'         Only what is locked in time to the epoch is left; waves that start
+#'         at a different moment in each epoch cancel out. The result has
+#'         \code{$phase}.
 #'   \item TRUE: FFT is computed per epoch; the mean power across epochs is
 #'         stored in \code{$power} and individual epoch power in
-#'         \code{$epoch_power} (3-D array).
+#'         \code{$epoch_power} (3-D array). This is the total power in the
+#'         epochs, but there is no \code{$phase} (it is NULL), because a mean
+#'         of phases of waves that start at different moments means nothing.
 #' }
+#' \code{eeg_fft()} keeps \code{per_epoch = FALSE} as its default because of
+#' the phase. The PSD functions \code{\link{eeg_psd_welch}} and
+#' \code{\link{eeg_multitaper}}, and \code{\link{eeg_band_power}}, default to
+#' \code{per_epoch = TRUE}: for epochs of resting data, or of any activity
+#' that is not locked in time to the epoch, \code{per_epoch = FALSE} gives a
+#' result close to the noise floor (see "Epochs: two ways" in
+#' \code{\link{eeg_psd_welch}}).
 #' For 'eeg_evoked' input one spectrum is computed per condition.
 #'
 #' Units. \code{$amplitude} is the height (peak value) of each wave in uV: a
@@ -437,8 +449,10 @@
 #'                  interest. The amplitudes are corrected for the window (see
 #'                  Details).
 #' @param per_epoch Logical. Only relevant for 'eeg_epochs' input. If TRUE,
-#'                  compute FFT per epoch and store results in $epoch_power.
-#'                  Default: FALSE.
+#'                  compute FFT per epoch and store results in $epoch_power
+#'                  (total power, no phase). If FALSE (default), average the
+#'                  epochs first and take the FFT of the averaged wave (only
+#'                  what is locked in time, with phase). See Details.
 #' @param fmin      Numeric. Lower frequency bound in Hz for the returned
 #'                  spectrum (default: 0). Must be >= 0 and less than fmax.
 #' @param fmax      Numeric or NULL. Upper frequency bound in Hz. NULL
@@ -459,7 +473,10 @@
 #'   # Continuous EEG
 #'   spec <- eeg_fft(eeg, window = "hann")
 #'
-#'   # Epoched data - per-epoch power (e.g. for induced oscillations)
+#'   # Epoched data - FFT of the averaged wave (what is locked in time, with phase)
+#'   spec <- eeg_fft(epochs)
+#'
+#'   # Epoched data - total power per epoch (no phase)
 #'   spec <- eeg_fft(epochs, per_epoch = TRUE)
 #'
 #'   # Evoked (condition-wise spectra)
@@ -787,9 +804,32 @@ eeg_fft <- function(input_obj,
 #'
 #' Output is in uV^2/Hz, calibrated by the window power and sampling rate.
 #'
-#' For 'eeg_epochs' input the \code{per_epoch} flag controls whether the
-#' Welch PSD is computed independently for each epoch (TRUE) or on the
-#' trial-averaged waveform (FALSE, default).
+#' Epochs: two ways. For 'eeg_epochs' input the \code{per_epoch} argument
+#' chooses between two different questions:
+#' \itemize{
+#'   \item \code{per_epoch = TRUE} (default) makes the Welch PSD of every epoch
+#'     on its own and then averages these PSDs. Every epoch counts with its own
+#'     size, whatever the moment at which a wave starts in it, so this is the
+#'     total power in the epochs. It is also what other EEG software does by
+#'     default for epochs, and the way to get band power from epochs.
+#'   \item \code{per_epoch = FALSE} averages the epochs into one wave first and
+#'     makes the PSD of that wave. Only what appears at the same moment in
+#'     every epoch is left (for example a brain response locked to a
+#'     stimulus). Waves that start at a different moment in each epoch cancel
+#'     out, like + and -.
+#' }
+#' An example with 40 epochs of 2 s, each holding noise (SD 5 uV) and a 10 Hz
+#' wave that starts at a random moment in each epoch: the alpha PSD (8-12 Hz)
+#' is 20.50 uV^2/Hz with \code{per_epoch = TRUE} and 1.12 uV^2/Hz with
+#' \code{per_epoch = FALSE}, about 5 percent. At 30-100 Hz the noise cancels
+#' as well, and \code{per_epoch = FALSE} keeps about 2 percent, close to
+#' 1 / 40 epochs. If the wave starts at the same moment in every epoch, both
+#' ways give about the same (20.9 and 20.8 uV^2/Hz).
+#'
+#' Use \code{per_epoch = FALSE} only when the part that is locked in time is
+#' what you want: for epochs of resting data, or of any activity that is not
+#' locked in time to the epoch, it gives a result close to the noise floor,
+#' and nothing warns you.
 #'
 #' For continuous 'eeg' input, stretches marked with a "bad" annotation are
 #' left out by default (see \code{reject_by_annotation}).
@@ -828,9 +868,12 @@ eeg_fft <- function(input_obj,
 #'       segment is shortened to n_fft samples, because an FFT of n_fft
 #'       points cannot hold a longer segment, and a message says so.
 #'   }
-#' @param per_epoch Logical. Only for 'eeg_epochs'. Compute Welch PSD per epoch
-#'   then average, rather than averaging epochs in the time domain first.
-#'   Default: FALSE.
+#' @param per_epoch Logical. Only for 'eeg_epochs'. TRUE (default): the Welch
+#'   PSD of each epoch is computed on its own and these PSDs are averaged (the
+#'   individual PSDs are kept in \code{$epoch_power}). FALSE: the epochs are
+#'   averaged in the time domain first, and the PSD of the averaged wave is
+#'   computed, which keeps only what is locked in time to the epoch. See
+#'   "Epochs: two ways" in Details.
 #' @param fmin      Numeric. Lower frequency bound in Hz for the returned
 #'   spectrum (default: 0). Must be >= 0 and less than fmax.
 #' @param fmax      Numeric or NULL. Upper frequency bound in Hz. NULL
@@ -879,8 +922,11 @@ eeg_fft <- function(input_obj,
 #'   # Use every sample, even inside "bad" annotations
 #'   psd <- eeg_psd_welch(eeg, reject_by_annotation = FALSE)
 #'
-#'   # Per-epoch PSD (induced oscillations)
-#'   psd <- eeg_psd_welch(epochs, per_epoch = TRUE)
+#'   # Epochs: the PSD of each epoch, then the average (the default)
+#'   psd <- eeg_psd_welch(epochs)
+#'
+#'   # Epochs: the PSD of the averaged wave, only what is locked in time
+#'   psd_locked <- eeg_psd_welch(epochs, per_epoch = FALSE)
 #' }
 #'
 #' @seealso \code{\link{eeg_fft}}, \code{\link{eeg_multitaper}},
@@ -891,7 +937,7 @@ eeg_psd_welch <- function(input_obj,
                           overlap       = 0,
                           window        = c("hann", "hamming", "blackman", "none"),
                           n_fft         = NULL,
-                          per_epoch     = FALSE,
+                          per_epoch     = TRUE,
                           fmin          = 0,
                           fmax          = NULL,
                           remove_dc     = TRUE,
@@ -1309,6 +1355,32 @@ eeg_psd_welch <- function(input_obj,
 #' is computed per segment then averaged. For 'eeg_epochs' input multitaper
 #' PSD is computed on the full epoch (no segmentation).
 #'
+#' Epochs: two ways. For 'eeg_epochs' input the \code{per_epoch} argument
+#' chooses between two different questions:
+#' \itemize{
+#'   \item \code{per_epoch = TRUE} (default) makes the multitaper PSD of every
+#'     epoch on its own and then averages these PSDs. Every epoch counts with
+#'     its own size, whatever the moment at which a wave starts in it, so this
+#'     is the total power in the epochs. It is also what other EEG software
+#'     does by default for epochs, and the way to get band power from epochs.
+#'   \item \code{per_epoch = FALSE} averages the epochs into one wave first and
+#'     makes the PSD of that wave. Only what appears at the same moment in
+#'     every epoch is left (for example a brain response locked to a
+#'     stimulus). Waves that start at a different moment in each epoch cancel
+#'     out, like + and -.
+#' }
+#' An example with 40 epochs of 2 s, each holding noise (SD 5 uV) and a 10 Hz
+#' wave that starts at a random moment in each epoch: the alpha PSD (8-12 Hz)
+#' is 19.83 uV^2/Hz with \code{per_epoch = TRUE} and 1.08 uV^2/Hz with
+#' \code{per_epoch = FALSE}, about 5 percent. At 30-100 Hz the noise cancels
+#' as well, and \code{per_epoch = FALSE} keeps about 2 percent, close to
+#' 1 / 40 epochs. If the wave starts at the same moment in every epoch, both
+#' ways give about the same (19.97 and 19.79 uV^2/Hz). Use
+#' \code{per_epoch = FALSE} only when the part that is locked in time is what
+#' you want: for epochs of resting data, or of any activity that is not locked
+#' in time to the epoch, it gives a result close to the noise floor, and
+#' nothing warns you.
+#'
 #' For 'eeg' input the result depends on \code{segment_length}. Short
 #' segments (the default, 2 s) give a steady spectrum: W = NW / 2 s = 2 Hz,
 #' a frequency point every 0.5 Hz, and the average over many segments changes
@@ -1350,8 +1422,12 @@ eeg_psd_welch <- function(input_obj,
 #'   (see Details).
 #' @param overlap        Numeric in [0, 1). Fractional overlap between segments
 #'   for 'eeg' input (default: 0.5). Ignored for epochs/evoked.
-#' @param per_epoch      Logical. For 'eeg_epochs': compute multitaper PSD per
-#'   epoch then average (TRUE), or average epochs first (FALSE). Default: FALSE.
+#' @param per_epoch      Logical. For 'eeg_epochs': TRUE (default) computes the
+#'   multitaper PSD of each epoch on its own and averages these PSDs (the
+#'   individual PSDs are kept in \code{$epoch_power}); FALSE averages the
+#'   epochs in the time domain first and computes the PSD of the averaged
+#'   wave, which keeps only what is locked in time to the epoch. See "Epochs:
+#'   two ways" in Details.
 #' @param fmin           Numeric. Lower frequency bound in Hz for the returned
 #'   spectrum (default: 0). Must be >= 0 and less than fmax.
 #' @param fmax           Numeric or NULL. Upper frequency bound in Hz. NULL
@@ -1387,8 +1463,11 @@ eeg_psd_welch <- function(input_obj,
 #'   # More smoothing (wider half-bandwidth)
 #'   psd <- eeg_multitaper(eeg, time_bandwidth = 6)
 #'
-#'   # Epochs: per-epoch multitaper PSD
-#'   psd <- eeg_multitaper(epochs, per_epoch = TRUE)
+#'   # Epochs: the PSD of each epoch, then the average (the default)
+#'   psd <- eeg_multitaper(epochs)
+#'
+#'   # Epochs: the PSD of the averaged wave, only what is locked in time
+#'   psd_locked <- eeg_multitaper(epochs, per_epoch = FALSE)
 #' }
 #'
 #' @seealso \code{\link{eeg_fft}}, \code{\link{eeg_psd_welch}},
@@ -1399,7 +1478,7 @@ eeg_multitaper <- function(input_obj,
                            n_tapers       = NULL,
                            segment_length = 2.0,
                            overlap        = 0.5,
-                           per_epoch      = FALSE,
+                           per_epoch      = TRUE,
                            fmin           = 0,
                            fmax           = NULL,
                            remove_dc      = TRUE,
@@ -1828,6 +1907,22 @@ eeg_multitaper <- function(input_obj,
 #' message): it does not record how many real samples went into it, so it
 #' cannot be turned into power per Hz.
 #'
+#' Epochs. For 'eeg_epochs' input the band power is worked out from the
+#' spectrum of each epoch, and these spectra are then averaged
+#' (\code{per_epoch = TRUE}), with every method ("welch", "multitaper" and
+#' "fft"; \code{eeg_fft()} has \code{per_epoch = FALSE} as its own default
+#' because of the phase, but here it is set to TRUE). This is the total power
+#' in the epochs. Averaging the epochs into one wave first
+#' (\code{per_epoch = FALSE}, given through \code{...}) keeps only what is
+#' locked in time to the epoch: waves that start at a different moment in each
+#' epoch, such as alpha in resting data, cancel out, and the band power comes
+#' out close to the noise floor, with no warning. In a test with 40 epochs of
+#' 2 s, each holding noise and a 10 Hz wave that starts at a random moment, the
+#' alpha total (8-12 Hz) at one channel was 71.8 uV^2 with
+#' \code{per_epoch = TRUE} and 3.9 uV^2 with \code{per_epoch = FALSE}. A
+#' spectrum that was already made keeps the choice that was made when it was
+#' computed. See "Epochs: two ways" in \code{\link{eeg_psd_welch}}.
+#'
 #' Relative power. With \code{relative = TRUE} the function gives, for each
 #' band, its share of the power: the total of the band divided by another
 #' total. Which other total is chosen with \code{relative_to}, and the two
@@ -1940,7 +2035,9 @@ eeg_multitaper <- function(input_obj,
 #'   "Relative power" in Details, with an example and what follows from the
 #'   choice.
 #' @param ...      Additional arguments passed to the underlying spectral
-#'   function when \code{input_obj} is a raw EEG object (e.g. window_length).
+#'   function when \code{input_obj} is a raw EEG object (e.g. window_length,
+#'   or \code{per_epoch} for epochs: TRUE by default, see "Epochs" in
+#'   Details).
 #'
 #' @return For 'eeg' and 'eeg_epochs' input (or an \code{eeg_spectrum} derived
 #'   from them): a data frame with one row per channel and one column per band.
@@ -1962,6 +2059,11 @@ eeg_multitaper <- function(input_obj,
 #'   # From a pre-computed spectrum
 #'   psd  <- eeg_psd_welch(eeg)
 #'   bp   <- eeg_band_power(psd)
+#'
+#'   # Epochs: band power from the spectrum of each epoch (the default), or
+#'   # from the averaged wave, which keeps only what is locked in time
+#'   bp_ep     <- eeg_band_power(epochs)
+#'   bp_locked <- eeg_band_power(epochs, per_epoch = FALSE)
 #'
 #'   # Relative band power: each band's share of the sum of the bands asked for
 #'   # (the shares add up to 1)
@@ -2120,11 +2222,25 @@ eeg_band_power <- function(input_obj,
   }
 
   # ========== COMPUTE SPECTRUM IF GIVEN RAW INPUT ==========
+  # For epochs, band power is worked out from the spectrum of each epoch, then
+  # averaged (per_epoch = TRUE): averaging the epochs into one wave first keeps
+  # only what is locked in time to the epoch, and waves that start at a
+  # different moment in each epoch (alpha in resting data) cancel out, so the
+  # band power would come out close to the noise floor. eeg_psd_welch() and
+  # eeg_multitaper() have per_epoch = TRUE as their default. eeg_fft() keeps
+  # FALSE as its default (it gives the phase of the averaged wave), so for
+  # method "fft" on epochs the default is set here, unless the caller gave
+  # per_epoch (then the caller's value is used, for every method).
   if (input_class != "eeg_spectrum") {
     if (verbose) cat("Computing", method, "PSD for band power extraction...\n")
+    dots <- list(...)
+    if (method == "fft" && input_class == "eeg_epochs" &&
+        !"per_epoch" %in% names(dots)) {
+      dots$per_epoch <- TRUE
+    }
     spectrum_obj <- switch(method,
                            welch      = eeg_psd_welch(input_obj, verbose = verbose, ...),
-                           fft        = eeg_fft(input_obj, verbose = verbose, ...),
+                           fft        = do.call(eeg_fft, c(list(input_obj, verbose = verbose), dots)),
                            multitaper = eeg_multitaper(input_obj, verbose = verbose, ...)
     )
   } else {

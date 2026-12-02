@@ -85,6 +85,26 @@ result close to the noise floor (see "Epochs: two ways" in
 \code{\link{eeg_psd_welch}}).
 For 'eeg_evoked' input one spectrum is computed per condition.
 
+Bad annotations. For 'eeg' input, \code{eeg_fft()} makes one FFT of all the
+samples it is given, so it cannot leave a stretch out. Samples inside an
+annotation whose description starts with "bad" (any case) are part of the
+result, and the function gives a warning that says how many of the samples
+used lie inside such annotations. An example: 12 s at 512 Hz with a 10 Hz
+wave of 20 uV, noise (SD 5 uV) and two movement artefacts of 0.5 s (a 3 Hz
+wave of 400 uV) marked "BAD_movement": the delta total (0-4 Hz) is 0.4 uV^2
+without the artefacts and 12778 uV^2 with them. Use
+\code{\link{eeg_psd_welch}} or \code{\link{eeg_multitaper}}, which leave
+such stretches out by default (\code{reject_by_annotation = TRUE}), or cut
+the clean part of the recording out first. Only the samples that are used
+count: when \code{n_fft} is shorter than the signal, only the first
+\code{n_fft} samples go into the FFT. The result is the same with or
+without the warning. The warning has its own class,
+\code{"eeganalysis_fft_bad_annotation"} (besides \code{"warning"} and
+\code{"condition"}), so that a function that knows what it is doing can
+mute exactly this warning with a calling handler. For epochs and evoked
+input there is nothing to warn about: \code{epoch_eeg()} already leaves out
+the epochs that overlap a "bad" annotation.
+
 Units. \code{$amplitude} is the height (peak value) of each wave in uV: a
 5 uV sine that falls on a frequency point reads 5 uV with every window and
 every \code{n_fft}, because the spectrum is divided by the sum of the

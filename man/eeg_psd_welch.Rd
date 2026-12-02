@@ -10,7 +10,7 @@ eeg_psd_welch(
   overlap = 0,
   window = c("hann", "hamming", "blackman", "none"),
   n_fft = NULL,
-  per_epoch = FALSE,
+  per_epoch = TRUE,
   fmin = 0,
   fmax = NULL,
   remove_dc = TRUE,
@@ -59,9 +59,12 @@ segment is shortened to n_fft samples, because an FFT of n_fft
 points cannot hold a longer segment, and a message says so.
 }}
 
-\item{per_epoch}{Logical. Only for 'eeg_epochs'. Compute Welch PSD per epoch
-then average, rather than averaging epochs in the time domain first.
-Default: FALSE.}
+\item{per_epoch}{Logical. Only for 'eeg_epochs'. TRUE (default): the Welch
+PSD of each epoch is computed on its own and these PSDs are averaged (the
+individual PSDs are kept in \code{$epoch_power}). FALSE: the epochs are
+averaged in the time domain first, and the PSD of the averaged wave is
+computed, which keeps only what is locked in time to the epoch. See
+"Epochs: two ways" in Details.}
 
 \item{fmin}{Numeric. Lower frequency bound in Hz for the returned
 spectrum (default: 0). Must be >= 0 and less than fmax.}
@@ -113,9 +116,32 @@ resting-state EEG.
 \details{
 Output is in uV^2/Hz, calibrated by the window power and sampling rate.
 
-For 'eeg_epochs' input the \code{per_epoch} flag controls whether the
-Welch PSD is computed independently for each epoch (TRUE) or on the
-trial-averaged waveform (FALSE, default).
+Epochs: two ways. For 'eeg_epochs' input the \code{per_epoch} argument
+chooses between two different questions:
+\itemize{
+\item \code{per_epoch = TRUE} (default) makes the Welch PSD of every epoch
+on its own and then averages these PSDs. Every epoch counts with its own
+size, whatever the moment at which a wave starts in it, so this is the
+total power in the epochs. It is also what other EEG software does by
+default for epochs, and the way to get band power from epochs.
+\item \code{per_epoch = FALSE} averages the epochs into one wave first and
+makes the PSD of that wave. Only what appears at the same moment in
+every epoch is left (for example a brain response locked to a
+stimulus). Waves that start at a different moment in each epoch cancel
+out, like + and -.
+}
+An example with 40 epochs of 2 s, each holding noise (SD 5 uV) and a 10 Hz
+wave that starts at a random moment in each epoch: the alpha PSD (8-12 Hz)
+is 20.50 uV^2/Hz with \code{per_epoch = TRUE} and 1.12 uV^2/Hz with
+\code{per_epoch = FALSE}, about 5 percent. At 30-100 Hz the noise cancels
+as well, and \code{per_epoch = FALSE} keeps about 2 percent, close to
+1 / 40 epochs. If the wave starts at the same moment in every epoch, both
+ways give about the same (20.9 and 20.8 uV^2/Hz).
+
+Use \code{per_epoch = FALSE} only when the part that is locked in time is
+what you want: for epochs of resting data, or of any activity that is not
+locked in time to the epoch, it gives a result close to the noise floor,
+and nothing warns you.
 
 For continuous 'eeg' input, stretches marked with a "bad" annotation are
 left out by default (see \code{reject_by_annotation}).
@@ -135,8 +161,11 @@ left out by default (see \code{reject_by_annotation}).
   # Use every sample, even inside "bad" annotations
   psd <- eeg_psd_welch(eeg, reject_by_annotation = FALSE)
 
-  # Per-epoch PSD (induced oscillations)
-  psd <- eeg_psd_welch(epochs, per_epoch = TRUE)
+  # Epochs: the PSD of each epoch, then the average (the default)
+  psd <- eeg_psd_welch(epochs)
+
+  # Epochs: the PSD of the averaged wave, only what is locked in time
+  psd_locked <- eeg_psd_welch(epochs, per_epoch = FALSE)
 }
 
 }

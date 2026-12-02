@@ -353,7 +353,9 @@
 
 
 # .welch_spans(): the clean stretches of a continuous recording and how the
-# Welch estimate uses each one (plain comments, no help page).
+# Welch estimate uses each one (plain comments, no help page). eeg_multitaper()
+# uses the same stretches (start, end, n_seg) to lay out its segments, and
+# leaves out the stretches that are shorter than one segment.
 #
 # bad_mask is TRUE for every sample inside a "bad" annotation; win_samp and
 # step are the segment length and the samples between segment starts. Returns
@@ -419,6 +421,26 @@
 #' result close to the noise floor (see "Epochs: two ways" in
 #' \code{\link{eeg_psd_welch}}).
 #' For 'eeg_evoked' input one spectrum is computed per condition.
+#'
+#' Bad annotations. For 'eeg' input, \code{eeg_fft()} makes one FFT of all the
+#' samples it is given, so it cannot leave a stretch out. Samples inside an
+#' annotation whose description starts with "bad" (any case) are part of the
+#' result, and the function gives a warning that says how many of the samples
+#' used lie inside such annotations. An example: 12 s at 512 Hz with a 10 Hz
+#' wave of 20 uV, noise (SD 5 uV) and two movement artefacts of 0.5 s (a 3 Hz
+#' wave of 400 uV) marked "BAD_movement": the delta total (0-4 Hz) is 0.4 uV^2
+#' without the artefacts and 12778 uV^2 with them. Use
+#' \code{\link{eeg_psd_welch}} or \code{\link{eeg_multitaper}}, which leave
+#' such stretches out by default (\code{reject_by_annotation = TRUE}), or cut
+#' the clean part of the recording out first. Only the samples that are used
+#' count: when \code{n_fft} is shorter than the signal, only the first
+#' \code{n_fft} samples go into the FFT. The result is the same with or
+#' without the warning. The warning has its own class,
+#' \code{"eeganalysis_fft_bad_annotation"} (besides \code{"warning"} and
+#' \code{"condition"}), so that a function that knows what it is doing can
+#' mute exactly this warning with a calling handler. For epochs and evoked
+#' input there is nothing to warn about: \code{epoch_eeg()} already leaves out
+#' the epochs that overlap a "bad" annotation.
 #'
 #' Units. \code{$amplitude} is the height (peak value) of each wave in uV: a
 #' 5 uV sine that falls on a frequency point reads 5 uV with every window and
@@ -523,6 +545,34 @@ eeg_fft <- function(input_obj,
     freqs      <- .rfft_freqs(n_fft_use, sr)
     bad_ch  <- .find_bad_channels(data_mat, chan_names)
     if (length(bad_ch) > 0L) data_mat[bad_ch, ] <- 0.0
+
+    # eeg_fft() makes ONE FFT of the samples it is given, so it cannot leave a
+    # stretch out the way eeg_psd_welch() and eeg_multitaper() do (they split
+    # the recording into clean stretches and work on each). Samples inside a
+    # "bad..." annotation are therefore part of the result, and the caller is
+    # told, once, with a warning of its own class so that a function that
+    # knows what it is doing can mute exactly this warning. Only the samples
+    # that are used count: when n_fft is shorter than the signal, only the
+    # first n_fft samples go into the FFT.
+    ann <- input_obj$annotations
+    if (!is.null(ann) && nrow(ann) > 0L) {
+      if (is.null(input_obj$times)) input_obj$times <- (seq_len(n_tp) - 1L) / sr
+      n_used <- min(n_fft_use, n_tp)
+      n_bad  <- sum(.annotation_bad_mask(input_obj)[seq_len(n_used)])
+      if (n_bad > 0L) {
+        # Built by hand instead of with warningCondition(), which needs R 3.6.
+        msg <- paste0("eeg_fft(): ", n_bad, " of the ", n_used, " samples used ",
+                      "(", round(100 * n_bad / n_used, 1), " percent) lie inside ",
+                      "'bad' annotations, but eeg_fft() makes one FFT of all the ",
+                      "samples it is given, so they are part of the result. ",
+                      "eeg_psd_welch() and eeg_multitaper() leave such stretches ",
+                      "out (reject_by_annotation = TRUE), or cut the clean part ",
+                      "of the recording out first.")
+        warning(structure(class = c("eeganalysis_fft_bad_annotation",
+                                    "warning", "condition"),
+                          list(message = msg, call = NULL)))
+      }
+    }
 
     if (verbose) {
       cat("\n", strrep("=", 60), "\n", sep = "")
@@ -1397,6 +1447,25 @@ eeg_psd_welch <- function(input_obj,
 #' 8-12 Hz in the same test). \code{$segment_length} in the result is the
 #' length that was actually used.
 #'
+#' Bad annotations. For 'eeg' input, every sample inside an annotation whose
+#' description starts with "bad" (any case) is left out, the same way
+#' \code{\link{eeg_psd_welch}} does it (see \code{reject_by_annotation}). The
+#' recording is split into the clean stretches between the bad ones, segments
+#' of \code{segment_length} seconds (with \code{overlap}) are laid out inside
+#' each clean stretch, and every segment counts the same in the average. A
+#' clean stretch shorter than one segment holds no whole segment and is not
+#' used: the tapers are made for one segment length, so a shorter piece cannot
+#' be analysed with them (\code{eeg_psd_welch()} can analyse a shorter piece,
+#' multitaper cannot). Without a bad annotation the segments are exactly the
+#' same as before. An example: 12 s at 512 Hz with a 10 Hz wave of 20 uV, noise
+#' (SD 5 uV) and two movement artefacts of 0.5 s (a 3 Hz wave of 400 uV, at 4.0
+#' and 5.0 s) marked "BAD_movement". The delta total (0-4 Hz) was 0.49 uV^2
+#' with the marked stretches left out (the same recording without the
+#' artefacts gives 0.45 uV^2) and 5610 uV^2 without leaving them out
+#' (\code{reject_by_annotation = FALSE}), more than 10000 times too much.
+#' Other EEG software cannot do this with multitaper at all: it stops with an
+#' error when a recording has bad annotations.
+#'
 #' The result is a power spectral density in uV^2 per Hz, the same unit as
 #' \code{\link{eeg_psd_welch}}: adding it up over all frequencies (each value
 #' times the frequency step) gives back the power of the signal (the mean of
@@ -1442,6 +1511,16 @@ eeg_psd_welch <- function(input_obj,
 #'   PSD estimate. Keeping only well-concentrated tapers reduces bias at a small
 #'   variance cost (fewer tapers = slightly less averaging). The tapers that
 #'   are kept are averaged with their ratios as weights.
+#' @param reject_by_annotation Logical. Only used for continuous 'eeg' input.
+#'   If TRUE (default), every sample covered by an annotation whose
+#'   description starts with "bad" (any case, e.g. "BAD_peak" from
+#'   \code{\link{annotate_amplitude}}) is left out: the segments are laid out
+#'   only inside the clean stretches between those annotations, and a clean
+#'   stretch shorter than one segment is not used. The annotation's channel
+#'   column is ignored: a bad stretch is left out for every channel, the same
+#'   rule \code{\link{eeg_psd_welch}} uses. It is an error when every sample is
+#'   bad, or when no clean stretch is as long as one segment. FALSE uses every
+#'   sample. See "Bad annotations" in Details.
 #' @param verbose        Logical. Print processing summary. Default: TRUE.
 #'
 #' @return An object of class 'eeg_spectrum'. Output units are uV^2/Hz.
@@ -1468,6 +1547,10 @@ eeg_psd_welch <- function(input_obj,
 #'
 #'   # Epochs: the PSD of the averaged wave, only what is locked in time
 #'   psd_locked <- eeg_multitaper(epochs, per_epoch = FALSE)
+#'
+#'   # Continuous EEG: stretches marked "bad" are left out (the default); use
+#'   # every sample, also inside the "bad" annotations
+#'   psd_all <- eeg_multitaper(eeg, reject_by_annotation = FALSE)
 #' }
 #'
 #' @seealso \code{\link{eeg_fft}}, \code{\link{eeg_psd_welch}},
@@ -1483,6 +1566,7 @@ eeg_multitaper <- function(input_obj,
                            fmax           = NULL,
                            remove_dc      = TRUE,
                            low_bias       = TRUE,
+                           reject_by_annotation = TRUE,
                            verbose        = TRUE) {
   
   valid_cls   <- c("eeg", "eeg_epochs", "eeg_evoked")
@@ -1520,6 +1604,11 @@ eeg_multitaper <- function(input_obj,
     stop("overlap must be a number in [0, 1).", call. = FALSE)
   }
   
+  if (!is.logical(reject_by_annotation) || length(reject_by_annotation) != 1 ||
+      is.na(reject_by_annotation)) {
+    stop("reject_by_annotation must be TRUE or FALSE.", call. = FALSE)
+  }
+  
   # ========== DISPATCH: eeg ==========
   if (input_class == "eeg") {
     
@@ -1534,7 +1623,40 @@ eeg_multitaper <- function(input_obj,
     # than the segment length that was asked for
     segment_length <- win_samp / sr
     step     <- max(1L, round(win_samp * (1 - overlap)))
-    starts   <- seq(1L, n_tp - win_samp + 1L, by = step)
+
+    # Samples inside a "bad..." annotation are left out (all FALSE when
+    # reject_by_annotation = FALSE or there is no such annotation)
+    bad_mask <- rep(FALSE, n_tp)
+    if (reject_by_annotation) {
+      if (is.null(input_obj$times)) input_obj$times <- (seq_len(n_tp) - 1L) / sr
+      bad_mask <- .annotation_bad_mask(input_obj)
+    }
+    if (all(bad_mask)) {
+      stop("Every sample lies inside a 'bad' annotation, so nothing is left ",
+           "to analyse. Use reject_by_annotation = FALSE to keep all samples.",
+           call. = FALSE)
+    }
+
+    # The segments are laid out inside each clean stretch (the same stretches
+    # eeg_psd_welch() uses, from .welch_spans()), one after the other with the
+    # step given by overlap, starting at the first clean sample of the stretch.
+    # A clean stretch shorter than one segment holds no whole segment and is
+    # not used: the tapers are made for one segment length, so a shorter piece
+    # would need other tapers (eeg_psd_welch() can analyse a shorter piece with
+    # the same window, multitaper cannot). Every segment counts the same in the
+    # average. With no bad annotation there is one stretch from the first to
+    # the last sample, and the segments are exactly those of
+    # seq(1, n_tp - win_samp + 1, by = step).
+    spans    <- .welch_spans(bad_mask, win_samp, step)
+    long     <- (spans$end - spans$start + 1L) >= win_samp
+    if (!any(long)) {
+      stop("No clean stretch is as long as one segment (", segment_length,
+           " s), so no segment fits between the 'bad' annotations. Use a ",
+           "shorter segment_length, or reject_by_annotation = FALSE to keep ",
+           "all samples.", call. = FALSE)
+    }
+    starts   <- unlist(Map(function(first, n_seg) first + step * (seq_len(n_seg) - 1L),
+                           spans$start[long], spans$n_seg[long]))
     n_half   <- floor(win_samp / 2L) + 1L
     freqs    <- .rfft_freqs(win_samp, sr)
     mt           <- .mtaper_windows(win_samp, time_bandwidth, n_tapers, low_bias)
@@ -1543,7 +1665,7 @@ eeg_multitaper <- function(input_obj,
     n_tapers_req <- n_tapers
     n_tapers     <- ncol(tapers)
     h_bw   <- round(time_bandwidth / win_samp * sr, 3)
-    bad_ch <- .find_bad_channels(data_mat, chan_names)
+    bad_ch <- .find_bad_channels(data_mat[, !bad_mask, drop = FALSE], chan_names)
     if (length(bad_ch) > 0L) data_mat[bad_ch, ] <- 0.0
 
     if (verbose) {
@@ -1558,6 +1680,14 @@ eeg_multitaper <- function(input_obj,
           if (low_bias) "(low_bias: ratio > 0.9)" else "", "\n")
       cat("  Spectral half-bw:  +-", h_bw, "Hz\n")
       cat("  Segment length:    ", segment_length, "s (", win_samp, "samples)\n")
+      if (any(bad_mask)) {
+        cat("  Bad annotations:   ", sum(bad_mask), "of", n_tp, "samples left out (",
+            round(100 * mean(bad_mask), 1), "%),", nrow(spans), "clean stretch(es)\n")
+        if (any(!long)) {
+          cat("  Short stretches:   ", sum(!long), "shorter than one segment, not used (",
+              sum(spans$end[!long] - spans$start[!long] + 1L), "samples)\n")
+        }
+      }
       cat("  Segments:          ", length(starts), "\n")
       cat("  Freq. resolution:  ", round(sr / win_samp, 4), "Hz\n")
       cat(strrep("=", 60), "\n\n")
@@ -1923,6 +2053,19 @@ eeg_multitaper <- function(input_obj,
 #' spectrum that was already made keeps the choice that was made when it was
 #' computed. See "Epochs: two ways" in \code{\link{eeg_psd_welch}}.
 #'
+#' Bad annotations. For continuous 'eeg' input, samples inside an annotation
+#' whose description starts with "bad" (any case) are left out with the
+#' methods "welch" and "multitaper" (\code{reject_by_annotation = TRUE}, which
+#' can be given through \code{...}): the recording is split into the clean
+#' stretches between the bad ones and each stretch is analysed on its own. The
+#' method "fft" makes one FFT of all the samples and cannot leave a stretch
+#' out, so it uses every sample and gives a warning when some of them lie
+#' inside "bad" annotations. In a test with 12 s at 512 Hz and two movement
+#' artefacts marked "BAD_movement", the delta total (0-4 Hz) was 0.5 uV^2 with
+#' "welch" and 0.49 uV^2 with "multitaper" (0.45 uV^2 for the same recording
+#' without the artefacts), and 12778 uV^2 with "fft". A spectrum that was
+#' already made keeps what was done when it was computed.
+#'
 #' Relative power. With \code{relative = TRUE} the function gives, for each
 #' band, its share of the power: the total of the band divided by another
 #' total. Which other total is chosen with \code{relative_to}, and the two
@@ -2036,8 +2179,9 @@ eeg_multitaper <- function(input_obj,
 #'   choice.
 #' @param ...      Additional arguments passed to the underlying spectral
 #'   function when \code{input_obj} is a raw EEG object (e.g. window_length,
-#'   or \code{per_epoch} for epochs: TRUE by default, see "Epochs" in
-#'   Details).
+#'   \code{per_epoch} for epochs: TRUE by default, see "Epochs" in Details, or
+#'   \code{reject_by_annotation} for continuous data with "welch" and
+#'   "multitaper": TRUE by default, see "Bad annotations" in Details).
 #'
 #' @return For 'eeg' and 'eeg_epochs' input (or an \code{eeg_spectrum} derived
 #'   from them): a data frame with one row per channel and one column per band.

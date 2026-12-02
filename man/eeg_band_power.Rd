@@ -13,6 +13,8 @@ eeg_band_power(
   verbose = TRUE,
   measure = c("total", "average"),
   relative_to = c("bands", "spectrum"),
+  channels = "eeg",
+  exclude = character(0),
   ...
 )
 }
@@ -58,6 +60,17 @@ overlap give a warning, because the overlapping part is counted twice.
 Given without \code{relative = TRUE} it is ignored, with a warning. See
 "Relative power" in Details, with an example and what follows from the
 choice.}
+
+\item{channels}{Character or numeric. Which rows get a band power: channel
+types (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for
+every row), channel names, or row numbers. Names and types are not mixed
+in one call. Used when \code{input_obj} is a raw EEG object; ignored, with
+a warning, for an \code{eeg_spectrum}. See "Which channels" in Details.}
+
+\item{exclude}{Character or NULL. Channels to leave out although
+\code{channels} picked them: channel names, and \code{"bads"} for the
+channels in \code{input_obj$bads}. Default: nothing is left out (a channel
+marked bad still gets a row). Used and ignored like \code{channels}.}
 
 \item{...}{Additional arguments passed to the underlying spectral
 function when \code{input_obj} is a raw EEG object (e.g. window_length,
@@ -299,6 +312,20 @@ the power, for example to compare with numbers made that way by other EEG
 software. \code{relative_to} is used only together with
 \code{relative = TRUE}; given without it, the function warns and gives the
 totals in uV^2.
+
+Which channels. A raw 'eeg', 'eeg_epochs' or 'eeg_evoked' object gets a
+row for the channels of type "eeg" only (\code{input_obj$channel_types}, see
+\code{\link{set_channel_types}}), because the eye, heart, muscle, misc and
+status rows are not brain signals and spoil any average or map made from
+the table: in a test with three brain channels and a trigger row of 0 and
+255, the delta total was 0.2 to 0.3 uV^2 in the brain channels and 15400
+uV^2 in the trigger row. Channels marked bad stay in by default.
+\code{channels = "all"} gives every row; \code{channels} also takes channel
+names, other types and row numbers, and \code{exclude = "bads"} leaves out
+the channels in \code{input_obj$bads} (see \code{\link{eeg_psd_welch}} for
+the rules). Both are handed to the function that makes the spectrum, so
+they have no effect on an \code{eeg_spectrum} given as input (the function
+warns): choose the channels when that spectrum is made.
 }
 \examples{
 \dontrun{
@@ -336,6 +363,11 @@ totals in uV^2.
   bands_wide <- list(delta = c(0.5, 4), theta = c(4, 8), alpha = c(8, 13),
                      beta = c(13, 30), gamma = c(30, 100))
   bp_wide <- eeg_band_power(eeg, bands = bands_wide)
+
+  # Channels: by default only the brain channels (type "eeg") get a row.
+  # Leave out the ones marked bad as well, or keep every row
+  bp_good <- eeg_band_power(eeg, exclude = "bads")
+  bp_all  <- eeg_band_power(eeg, channels = "all")
 }
 
 }

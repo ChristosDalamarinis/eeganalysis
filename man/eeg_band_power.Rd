@@ -60,7 +60,9 @@ Given without \code{relative = TRUE} it is ignored, with a warning. See
 choice.}
 
 \item{...}{Additional arguments passed to the underlying spectral
-function when \code{input_obj} is a raw EEG object (e.g. window_length).}
+function when \code{input_obj} is a raw EEG object (e.g. window_length,
+or \code{per_epoch} for epochs: TRUE by default, see "Epochs" in
+Details).}
 }
 \value{
 For 'eeg' and 'eeg_epochs' input (or an \code{eeg_spectrum} derived
@@ -192,6 +194,22 @@ already made with \code{eeg_fft()} is not accepted (it stops with a
 message): it does not record how many real samples went into it, so it
 cannot be turned into power per Hz.
 
+Epochs. For 'eeg_epochs' input the band power is worked out from the
+spectrum of each epoch, and these spectra are then averaged
+(\code{per_epoch = TRUE}), with every method ("welch", "multitaper" and
+"fft"; \code{eeg_fft()} has \code{per_epoch = FALSE} as its own default
+because of the phase, but here it is set to TRUE). This is the total power
+in the epochs. Averaging the epochs into one wave first
+(\code{per_epoch = FALSE}, given through \code{...}) keeps only what is
+locked in time to the epoch: waves that start at a different moment in each
+epoch, such as alpha in resting data, cancel out, and the band power comes
+out close to the noise floor, with no warning. In a test with 40 epochs of
+2 s, each holding noise and a 10 Hz wave that starts at a random moment, the
+alpha total (8-12 Hz) at one channel was 71.8 uV^2 with
+\code{per_epoch = TRUE} and 3.9 uV^2 with \code{per_epoch = FALSE}. A
+spectrum that was already made keeps the choice that was made when it was
+computed. See "Epochs: two ways" in \code{\link{eeg_psd_welch}}.
+
 Relative power. With \code{relative = TRUE} the function gives, for each
 band, its share of the power: the total of the band divided by another
 total. Which other total is chosen with \code{relative_to}, and the two
@@ -279,6 +297,11 @@ totals in uV^2.
   # From a pre-computed spectrum
   psd  <- eeg_psd_welch(eeg)
   bp   <- eeg_band_power(psd)
+
+  # Epochs: band power from the spectrum of each epoch (the default), or
+  # from the averaged wave, which keeps only what is locked in time
+  bp_ep     <- eeg_band_power(epochs)
+  bp_locked <- eeg_band_power(epochs, per_epoch = FALSE)
 
   # Relative band power: each band's share of the sum of the bands asked for
   # (the shares add up to 1)

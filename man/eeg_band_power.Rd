@@ -61,8 +61,9 @@ choice.}
 
 \item{...}{Additional arguments passed to the underlying spectral
 function when \code{input_obj} is a raw EEG object (e.g. window_length,
-or \code{per_epoch} for epochs: TRUE by default, see "Epochs" in
-Details).}
+\code{per_epoch} for epochs: TRUE by default, see "Epochs" in Details, or
+\code{reject_by_annotation} for continuous data with "welch" and
+"multitaper": TRUE by default, see "Bad annotations" in Details).}
 }
 \value{
 For 'eeg' and 'eeg_epochs' input (or an \code{eeg_spectrum} derived
@@ -209,6 +210,19 @@ alpha total (8-12 Hz) at one channel was 71.8 uV^2 with
 \code{per_epoch = TRUE} and 3.9 uV^2 with \code{per_epoch = FALSE}. A
 spectrum that was already made keeps the choice that was made when it was
 computed. See "Epochs: two ways" in \code{\link{eeg_psd_welch}}.
+
+Bad annotations. For continuous 'eeg' input, samples inside an annotation
+whose description starts with "bad" (any case) are left out with the
+methods "welch" and "multitaper" (\code{reject_by_annotation = TRUE}, which
+can be given through \code{...}): the recording is split into the clean
+stretches between the bad ones and each stretch is analysed on its own. The
+method "fft" makes one FFT of all the samples and cannot leave a stretch
+out, so it uses every sample and gives a warning when some of them lie
+inside "bad" annotations. In a test with 12 s at 512 Hz and two movement
+artefacts marked "BAD_movement", the delta total (0-4 Hz) was 0.5 uV^2 with
+"welch" and 0.49 uV^2 with "multitaper" (0.45 uV^2 for the same recording
+without the artefacts), and 12778 uV^2 with "fft". A spectrum that was
+already made keeps what was done when it was computed.
 
 Relative power. With \code{relative = TRUE} the function gives, for each
 band, its share of the power: the total of the band divided by another

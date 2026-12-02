@@ -40,6 +40,9 @@
 #'     \item{se}{Standard error (if return_se = TRUE)}
 #'     \item{n_trials}{Number of trials averaged per condition}
 #'     \item{channels}{Channel names}
+#'     \item{channel_types}{Channel types ("eeg", "eog", "misc", "status", ...),
+#'       copied from the epochs (NULL if the epochs have none)}
+#'     \item{bads}{Channels marked bad, copied from the epochs}
 #'     \item{times}{Time vector}
 #'     \item{conditions}{Condition names}
 #'     \item{sampling_rate}{Sampling rate}
@@ -132,6 +135,13 @@ average_epochs <- function(epochs_obj,
       n_trials = n_trials_list,
       conditions = condition_names,
       channels = epochs_obj$channels,
+      # What each channel is and which ones are marked bad, copied from the
+      # epochs (as epoch_eeg() copies them from the eeg object), so that the
+      # spectrum functions can tell a brain channel from an eye, heart or
+      # status channel and leave those out. NULL when the epochs have none (a
+      # hand-built object).
+      channel_types = epochs_obj$channel_types,
+      bads = epochs_obj$bads,
       times = epochs_obj$times,
       sampling_rate = epochs_obj$sampling_rate,
       tmin = epochs_obj$tmin,

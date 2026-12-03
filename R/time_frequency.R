@@ -9,8 +9,9 @@
 # of a wave of one frequency that fades in and out. It is slid along the signal,
 # and where the signal matches it the result is large.
 #
-# So far this file holds only the first step: .morlet_wavelets(), which makes
-# the wavelets.
+# So far this file holds two internal helpers: .morlet_wavelets(), which makes
+# the wavelets, and .convolve_wavelets(), which slides them along the signal.
+# The function that a user calls is not built yet.
 #
 # Author: Christos Dalamarinis
 # Date: Dec - 2026
@@ -96,4 +97,93 @@
     # Scale: the squared sizes of the samples add up to 2.
     w / (sqrt(0.5) * sqrt(sum(Mod(w)^2)))
   })
+}
+
+#' Slide Wavelets Along a Signal
+#'
+#' Convolves every channel of \code{data} with every wavelet and keeps the part
+#' of the result that lines up with the signal, so that value number \code{i}
+#' belongs to time point number \code{i}.
+#'
+#' @param data Numeric matrix, channels x time points. A numeric vector is taken
+#'   as one channel.
+#' @param wavelets List of wavelets, as made by \code{\link{.morlet_wavelets}}.
+#' @param decim Whole number. Keep only every \code{decim}-th time point of the
+#'   result: points 1, 1 + \code{decim}, 1 + 2 * \code{decim}, and so on.
+#'   Default 1 keeps them all.
+#'
+#' @return A complex array, channels x wavelets x kept time points. The row
+#'   names of \code{data} are kept. For each value, \code{Mod(value)^2} is the
+#'   power and \code{Arg(value)} the phase.
+#'
+#' @details
+#' The convolution is done through the fast Fourier transform: the signal and
+#' the wavelet are padded with zeros, their transforms multiplied, and the
+#' product transformed back. The result of a full convolution is longer than the
+#' signal by the length of the wavelet minus 1, and its middle part is kept.
+#'
+#' Near the two ends of the signal a part of the wavelet has no signal under it,
+#' so the values within half a wavelet of an end are less reliable than the
+#' others.
+#'
+#' No wavelet may be longer than the signal. \code{data} must not contain
+#' \code{NA}, \code{NaN} or \code{Inf}, because one such value would spread to
+#' every result of its channel.
+#'
+#' \code{decim} only drops results after they are computed. It does not filter,
+#' so it saves memory but not time, and a large value can miss fast changes.
+#'
+#' @keywords internal
+.convolve_wavelets <- function(data, wavelets, decim = 1) {
+  # ---- input checks ----
+  if (is.null(dim(data))) data <- matrix(data, nrow = 1L)
+  if (!is.numeric(data) || length(dim(data)) != 2L || length(data) == 0L) {
+    stop("'data' must be a numeric matrix, channels x time points.",
+         call. = FALSE)
+  }
+  if (!all(is.finite(data))) {
+    stop("'data' must not contain NA, NaN or Inf.", call. = FALSE)
+  }
+  if (!is.list(wavelets) || length(wavelets) == 0L ||
+      !all(vapply(wavelets, function(w) {
+        (is.complex(w) || is.numeric(w)) && length(w) > 0L
+      }, logical(1)))) {
+    stop("'wavelets' must be a list of wavelets.", call. = FALSE)
+  }
+  if (!is.numeric(decim) || length(decim) != 1L || !is.finite(decim) ||
+      decim < 1 || decim != round(decim)) {
+    stop("'decim' must be a whole number, 1 or more.", call. = FALSE)
+  }
+
+  n_times <- ncol(data)
+  longest <- max(lengths(wavelets))          # every wavelet is looked at
+  if (longest > n_times) {
+    stop("A wavelet of ", longest, " samples is longer than the signal of ",
+         n_times, " samples. Use a longer signal, higher frequencies or ",
+         "fewer cycles.", call. = FALSE)
+  }
+
+  # ---- Fourier transform of the signals ----
+  # Long enough that the end of the convolution does not wrap round to its start.
+  n_fft  <- stats::nextn(n_times + longest - 1L)
+  padded <- matrix(0, n_fft, nrow(data))     # time points x channels
+  padded[seq_len(n_times), ] <- t(data)
+  X <- stats::mvfft(padded)
+
+  keep <- seq(1L, n_times, by = decim)       # the time points that are wanted
+  out  <- array(0i, dim = c(nrow(data), length(wavelets), length(keep)),
+                dimnames = list(rownames(data), NULL, NULL))
+
+  # ---- one wavelet at a time ----
+  for (k in seq_along(wavelets)) {
+    w <- wavelets[[k]]
+    W <- stats::fft(c(w, numeric(n_fft - length(w))))
+    # multiply the transforms (every channel by the same wavelet), then go back
+    full <- stats::mvfft(X * W, inverse = TRUE) / n_fft
+    # The middle part of the full result lines up with the signal.
+    start      <- (length(w) - 1L) %/% 2L
+    out[, k, ] <- t(full[start + keep, , drop = FALSE])
+  }
+
+  out
 }

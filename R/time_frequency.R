@@ -9,10 +9,10 @@
 # of a wave of one frequency that fades in and out. It is slid along the signal,
 # and where the signal matches it the result is large.
 #
-# The user calls eeg_tfr(). For now it takes continuous data only; epochs and
-# averaged data are not built yet. It rests on two internal helpers:
-# .morlet_wavelets(), which makes the wavelets, and .convolve_wavelets(), which
-# slides them along the signal.
+# The user calls eeg_tfr(). It takes continuous data and epochs; averaged data
+# is not built yet. It rests on two internal helpers: .morlet_wavelets(), which
+# makes the wavelets, and .convolve_wavelets(), which slides them along the
+# signal. For epochs, .tfr_epochs() averages over the trials.
 #
 # Author: Christos Dalamarinis
 # Date: Dec - 2026
@@ -189,14 +189,68 @@
   out
 }
 
+# What eeg_tfr() does with epochs (plain comments, no help page).
+#
+# 'data' is channels x time points x trials, and 'conditions' a named list that
+# holds the trial numbers of each condition. Every trial is analysed on its own,
+# and only then are the results averaged:
+#   power  the mean of the squared sizes.
+#   itc    inter-trial coherence. Each value is divided by its own size, so that
+#          only its angle (the phase) is left; these are averaged, and the size
+#          of that average is taken. 1 means the same phase in every trial.
+.tfr_epochs <- function(data, chan_names, conditions, wavelets, decim) {
+  n_tp  <- dim(data)[2L]
+  empty <- array(NA_real_,
+                 dim = c(length(chan_names), length(wavelets),
+                         length(seq(1L, n_tp, by = decim))),
+                 dimnames = list(chan_names, NULL, NULL))
+  power <- itc <- stats::setNames(rep(list(empty), length(conditions)),
+                                  names(conditions))
+  unusable <- character(0)
+
+  for (j in seq_along(conditions)) {
+    trials <- conditions[[j]]
+    # a group of up to 50 trials at a time, so that little memory is used
+    groups <- split(trials, ceiling(seq_along(trials) / 50))
+    for (i in seq_along(chan_names)) {
+      # NaN or Inf in any trial of the condition: there is no average to give
+      if (!all(is.finite(data[i, , trials]))) {
+        unusable <- c(unusable, paste0(chan_names[i], " in condition ",
+                                       names(conditions)[j]))
+        next
+      }
+      power_sum <- 0
+      phase_sum <- 0
+      for (group in groups) {
+        signals   <- t(matrix(data[i, , group], nrow = n_tp))  # trials x time
+        coefs     <- .convolve_wavelets(signals, wavelets, decim)
+        size      <- Mod(coefs)
+        power_sum <- power_sum + colSums(size^2)        # summed over trials
+        phase_sum <- phase_sum + colSums(coefs / size)
+      }
+      power[[j]][i, , ] <- power_sum / length(trials)
+      itc[[j]][i, , ]   <- Mod(phase_sum) / length(trials)
+    }
+  }
+
+  if (length(unusable) > 0L) {
+    warning("NaN or Inf in the data, so power and ITC are NA for: ",
+            paste(unusable, collapse = ", "), ".", call. = FALSE)
+  }
+  list(power = power, itc = itc)
+}
+
 #' Time-Frequency Analysis With Morlet Wavelets
 #'
 #' Gives the power of every channel at every frequency in \code{freqs} and at
-#' every time point of a continuous recording: not only which frequencies are in
-#' the signal, but also when.
+#' every time point: not only which frequencies are in the signal, but also
+#' when. For continuous data this is one result for the whole recording. For
+#' epochs it is the average over the trials of each condition, together with the
+#' inter-trial coherence.
 #'
-#' @param input_obj An object of class 'eeg' (continuous data). Epochs and
-#'   averaged data are not supported yet.
+#' @param input_obj An object of class 'eeg' (continuous data) or 'eeg_epochs'
+#'   (from \code{\link{epoch_eeg}}). Averaged data ('eeg_evoked') is not
+#'   supported yet.
 #' @param freqs Numeric vector. The frequencies to analyse, in Hz, each above 0
 #'   and at most half the sampling rate. There is no default.
 #' @param n_cycles Numeric. The width of the wavelets, counted in cycles of
@@ -205,9 +259,14 @@
 #' @param decim Whole number. Keep only every \code{decim}-th time point of the
 #'   result: points 1, 1 + \code{decim}, 1 + 2 * \code{decim}, and so on.
 #'   Default 1 keeps them all.
-#' @param reject_by_annotation Logical. If \code{TRUE} (default), a value that
-#'   depends on a sample inside an annotation whose description starts with
-#'   "bad" (any case) is set to \code{NA}. See Details.
+#' @param reject_by_annotation Logical. Only used for continuous data. If
+#'   \code{TRUE} (default), a value that depends on a sample inside an
+#'   annotation whose description starts with "bad" (any case) is set to
+#'   \code{NA}. See Details. (\code{\link{epoch_eeg}} already drops the epochs
+#'   that touch a bad stretch.)
+#' @param by Character. Only used for epochs. \code{"event_type"} (default)
+#'   gives one average for each event type, as \code{\link{average_epochs}}
+#'   does; \code{"all"} averages all trials together.
 #' @param channels Character or numeric. Which rows are analysed: channel types
 #'   (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for every row),
 #'   channel names, or row numbers. Names and types are not mixed in one call.
@@ -219,16 +278,22 @@
 #'
 #' @return An object of class 'eeg_tfr', a list with:
 #'   \describe{
-#'     \item{power}{Array, channels x frequencies x time points. The channel
-#'       names are its row names.}
+#'     \item{power}{For continuous data, an array, channels x frequencies x time
+#'       points, with the channel names as row names. For epochs, a list with
+#'       one such array for each condition, named after the conditions.}
 #'     \item{frequencies}{The frequencies in Hz, in the order given.}
-#'     \item{times}{The time of each kept time point, in seconds.}
+#'     \item{times}{The time of each kept time point, in seconds. For epochs it
+#'       is counted from the event.}
 #'     \item{channels}{The channel names.}
 #'     \item{n_cycles}{The number of cycles of each frequency.}
 #'     \item{sampling_rate}{The sampling rate of the recording, in Hz.}
 #'     \item{decim}{The \code{decim} that was used.}
 #'     \item{method}{"morlet".}
-#'     \item{input_class}{"eeg".}
+#'     \item{input_class}{"eeg" or "eeg_epochs".}
+#'     \item{itc}{Epochs only. Inter-trial coherence, a list like \code{power},
+#'       with numbers from 0 to 1.}
+#'     \item{conditions}{Epochs only. The condition names.}
+#'     \item{n_trials}{Epochs only. The number of trials of each condition.}
 #'   }
 #'
 #' @details
@@ -236,13 +301,28 @@
 #' slid along every channel. The power at a time point is the squared size of
 #' the result there.
 #'
+#' \strong{Epochs.} The power is worked out for every trial on its own and then
+#' averaged over the trials of a condition. This keeps activity that starts at a
+#' different point of its cycle from trial to trial, which would cancel if the
+#' trials were averaged first. Only the averages are kept, not the single
+#' trials. No baseline correction is applied to the power.
+#'
+#' \strong{Inter-trial coherence (ITC).} For each channel, frequency and time
+#' point it says how alike the phase (the point in the cycle) is across the
+#' trials: 1 means the same in every trial, near 0 means spread evenly. With few
+#' trials it is high by chance: random phases give about
+#' \eqn{0.9 / \sqrt{n}} for \eqn{n} trials, and one trial always gives 1. So
+#' compare ITC only between conditions with similar numbers of trials. It is
+#' \code{NaN} where the signal is exactly zero, such as a reference channel kept
+#' as zeros.
+#'
 #' \strong{Width of the wavelets.} At \eqn{f} Hz and \eqn{n} cycles the wavelet
 #' is a wave under a bell curve with a standard deviation of
 #' \eqn{n / (2 \pi f)} seconds. More cycles tell neighbouring frequencies apart
 #' better and neighbouring moments worse. With 7 cycles a 4 Hz wavelet is about
 #' 2.8 s long and a 30 Hz wavelet about 0.37 s. \code{n_cycles = freqs / 2}
 #' gives every wavelet the same width in time. No wavelet may be longer than
-#' the recording.
+#' the recording, or than an epoch.
 #'
 #' \strong{What the numbers are.} The power is not in uV^2. Each wavelet is
 #' scaled so that the squared sizes of its samples add up to 2, so a wave of a
@@ -251,30 +331,37 @@
 #' between moments, channels or recordings only at the same frequency, number of
 #' cycles and sampling rate.
 #'
-#' \strong{The ends of the recording.} Within half a wavelet of the start or the
-#' end, part of the wavelet has no signal under it, so those values are less
-#' reliable. They are not set to \code{NA}. The data are not filtered and their
-#' mean is not taken off, so data with a large offset or slow drift should be
-#' high-pass filtered first (\code{\link{eeg_bandpass}}): otherwise the values
-#' at the two ends can be far too large.
+#' \strong{The ends.} Within half a wavelet of the start or the end of the
+#' recording, or of each epoch, part of the wavelet has no signal under it, so
+#' those values are less reliable. They are not set to \code{NA}. Cut epochs
+#' longer than the time you care about, by at least half of the longest wavelet
+#' on each side (1.4 s at 4 Hz with 7 cycles). The data are not filtered and
+#' their mean is not taken off, so data with a large offset or slow drift should
+#' be high-pass filtered first (\code{\link{eeg_bandpass}}): otherwise the
+#' values at the ends can be far too large.
 #'
-#' \strong{Bad stretches.} With \code{reject_by_annotation = TRUE} a value is
-#' \code{NA} when its wavelet reaches a sample inside a bad annotation, so a low
-#' frequency (a long wavelet) loses more time around a stretch than a high one.
+#' \strong{Bad stretches.} For continuous data with
+#' \code{reject_by_annotation = TRUE} a value is \code{NA} when its wavelet
+#' reaches a sample inside a bad annotation, so a low frequency (a long wavelet)
+#' loses more time around a stretch than a high one.
 #' All other values are what they would be without the annotation. The
 #' annotation's channel column is ignored: the stretch counts for every channel.
 #' An annotation of length 0, such as the "BAD_boundary" that
 #' \code{\link{eeg_concatenate}} puts at a join, covers no sample, so nothing is
 #' set to \code{NA} there, although wavelets that cross the join mix both sides.
 #'
-#' \strong{Unusable values.} A channel with \code{NA}, \code{NaN} or \code{Inf}
-#' outside the bad stretches is \code{NA} everywhere, with a warning.
+#' \strong{Unusable values.} In continuous data, a channel with \code{NA},
+#' \code{NaN} or \code{Inf} outside the bad stretches is \code{NA} everywhere,
+#' with a warning. In epochs, a channel with such a value in any trial of a
+#' condition is \code{NA} for that condition, with a warning.
 #'
-#' \strong{Size.} The result holds channels x frequencies x time points numbers
-#' of 8 bytes each. 64 channels, 27 frequencies and 10 minutes at 512 Hz are
-#' 4.2 GB. Use \code{decim}, fewer frequencies or fewer channels to make it
-#' smaller. \code{decim} only drops values after they are computed. It does not
-#' filter, so a large \code{decim} can miss fast changes.
+#' \strong{Size.} The result of continuous data holds channels x frequencies x
+#' time points numbers of 8 bytes each. 64 channels, 27 frequencies and 10
+#' minutes at 512 Hz are 4.2 GB. For epochs it holds twice that for each
+#' condition (power and ITC), with the time points of one epoch. Use
+#' \code{decim}, fewer frequencies or fewer channels to make it smaller.
+#' \code{decim} only drops values after they are computed. It does not filter,
+#' so a large \code{decim} can miss fast changes.
 #'
 #' @examples
 #' \dontrun{
@@ -290,23 +377,37 @@
 #'
 #'   # The same width in time at every frequency
 #'   tfr <- eeg_tfr(eeg, freqs = 8:30, n_cycles = (8:30) / 2)
+#'
+#'   # Epochs, cut long enough for 4 Hz: one average for each event type
+#'   epochs <- epoch_eeg(eeg, events = c(1, 2), tmin = -1.5, tmax = 2.5)
+#'   tfr <- eeg_tfr(epochs, freqs = 4:30)
+#'   tfr$conditions                            # "1" "2"
+#'   dim(tfr$power[["1"]])                     # channels x frequencies x times
+#'   plot(tfr$times, tfr$itc[["1"]]["Cz", tfr$frequencies == 10, ], type = "l")
 #' }
 #'
-#' @seealso \code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}}
+#' @seealso \code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
+#'   \code{\link{average_epochs}}
 #' @export
 eeg_tfr <- function(input_obj,
                     freqs,
                     n_cycles             = 7,
                     decim                = 1,
                     reject_by_annotation = TRUE,
+                    by                   = c("event_type", "all"),
                     channels             = "eeg",
                     exclude              = character(0),
                     verbose              = TRUE) {
   # ---- input checks ----
+  by          <- match.arg(by)
   input_class <- class(input_obj)[1L]
-  if (input_class != "eeg") {
-    stop("eeg_tfr() takes continuous data, an object of class 'eeg'. Got: '",
-         input_class, "'. Epochs and averaged data are not built yet.",
+  if (!input_class %in% c("eeg", "eeg_epochs")) {
+    stop("eeg_tfr() takes continuous data (class 'eeg') or epochs (class ",
+         "'eeg_epochs'). Got: '", input_class, "'. Averaged data is not built ",
+         "yet.", call. = FALSE)
+  }
+  if (input_class == "eeg_epochs" && is.null(input_obj$data)) {
+    stop("Epoch data not loaded. Set preload = TRUE in epoch_eeg().",
          call. = FALSE)
   }
   if (missing(freqs)) {
@@ -343,6 +444,75 @@ eeg_tfr <- function(input_obj,
   times <- input_obj$times
   if (is.null(times)) times <- (seq_len(n_tp) - 1L) / sr
 
+  # ---- epochs: each trial on its own, then the average of each condition ----
+  if (input_class == "eeg_epochs") {
+    n_trials <- dim(data_mat)[3L]
+    if (by == "all") {
+      conditions <- list(all = seq_len(n_trials))
+    } else {
+      types <- input_obj$events$type
+      if (length(types) != n_trials || anyNA(types)) {
+        stop("The epochs have no event type for every trial. Use by = \"all\".",
+             call. = FALSE)
+      }
+      # one group of trials for each type, in the order the types first appear,
+      # as in average_epochs()
+      conditions <- lapply(unique(types), function(et) which(types == et))
+      names(conditions) <- as.character(unique(types))
+    }
+
+    longest <- max(lengths(wavelets))
+    if (longest > n_tp) {
+      stop("A wavelet of ", longest, " samples is longer than an epoch of ",
+           n_tp, " samples. Cut longer epochs (tmin and tmax in epoch_eeg()), ",
+           "or use higher frequencies or fewer cycles.", call. = FALSE)
+    }
+
+    if (verbose) {
+      size_mb <- 16 * length(conditions) * n_ch * n_f * length(keep) / 1e6
+      cat("\n", strrep("=", 60), "\n", sep = "")
+      cat("Time-frequency, Morlet wavelets  [eeg_epochs]\n")
+      cat(strrep("=", 60), "\n")
+      cat("  Channels:          ", n_ch, "\n")
+      cat("  Conditions:        ",
+          paste0(names(conditions), " (", lengths(conditions), " trials)",
+                 collapse = ", "), "\n")
+      cat("  Epoch length:      ", n_tp, "samples (", round(n_tp / sr, 2),
+          "s)\n")
+      cat("  Frequencies:       ", n_f, "from", min(freqs), "to", max(freqs),
+          "Hz\n")
+      cat("  Longest wavelet:   ", longest, "samples (", round(longest / sr, 2),
+          "s)\n")
+      cat("  Less reliable:      up to", round((longest - 1) / 2 / sr, 2),
+          "s at each end of an epoch\n")
+      cat("  Result:             power and ITC,", length(conditions), "x",
+          n_ch, "x", n_f, "x", length(keep),
+          paste0("(", signif(size_mb, 3), " MB)"), "\n")
+      cat(strrep("=", 60), "\n\n")
+    }
+
+    res <- .tfr_epochs(data_mat, chan_names, conditions, wavelets, decim)
+
+    return(structure(
+      list(
+        power         = res$power,
+        frequencies   = freqs,
+        times         = times[keep],
+        channels      = chan_names,
+        n_cycles      = rep_len(n_cycles, n_f),
+        sampling_rate = sr,
+        decim         = decim,
+        method        = "morlet",
+        input_class   = input_class,
+        itc           = res$itc,
+        conditions    = names(conditions),
+        n_trials      = unname(lengths(conditions))
+      ),
+      class = "eeg_tfr"
+    ))
+  }
+
+  # ---- continuous data from here on ----
   # ---- bad stretches ----
   bad_mask <- rep(FALSE, n_tp)               # one TRUE/FALSE for each sample
   if (reject_by_annotation) {
@@ -452,8 +622,16 @@ print.eeg_tfr <- function(x, ...) {
   cat("EEG Time-Frequency Object\n")
   cat(strrep("=", 60), "\n\n")
 
+  by_condition <- is.list(x$power)           # epochs: one array per condition
+  powers       <- if (by_condition) x$power else list(x$power)
+
   cat("Method:            ", toupper(x$method), "\n")
   cat("Input class:       ", x$input_class, "\n")
+  if (by_condition) {
+    cat("Conditions:        ",
+        paste0(x$conditions, " (", x$n_trials, " trials)", collapse = ", "),
+        "\n")
+  }
   cat("Channels:          ", length(x$channels), "\n")
   cat("Frequencies:       ", length(x$frequencies),
       paste0("(", from_to(x$frequencies), " Hz)"), "\n")
@@ -462,9 +640,12 @@ print.eeg_tfr <- function(x, ...) {
       paste0("(", from_to(x$times), " s)"), "\n")
   cat("Sampling rate:     ", x$sampling_rate, "Hz\n")
   cat("Decim:             ", x$decim, "\n")
-  cat("Power array:       ", paste(dim(x$power), collapse = " x "),
+  cat(if (by_condition) "Power and ITC:      one array per condition,"
+      else "Power array:       ",
+      paste(dim(powers[[1L]]), collapse = " x "),
       "(channels x frequencies x time points)\n")
-  cat("Missing values:    ", if (anyNA(x$power)) "yes" else "no", "\n")
+  cat("Missing values:    ",
+      if (any(vapply(powers, anyNA, logical(1)))) "yes" else "no", "\n")
 
   cat("\n")
   cat(strrep("=", 60), "\n\n")

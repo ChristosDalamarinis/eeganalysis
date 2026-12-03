@@ -142,8 +142,10 @@ result. Channels marked bad stay in by default, so that they can still be
 looked at. \code{channels = "all"} gives every row. \code{channels} also
 takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
 row numbers, with the same rules as the \code{channels} of
-\code{\link{eeg_bandpass}}; the rows come out in the order of the data
-table. \code{exclude} leaves channels out although \code{channels} picked
+\code{\link{eeg_bandpass}}; names and row numbers come out in the order
+you write them (\code{c("Cz", "C3")} gives Cz, then C3), types and
+\code{"all"} in the order of the data table. \code{exclude} leaves channels
+out although \code{channels} picked
 them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
 channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
 marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The

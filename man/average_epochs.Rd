@@ -32,6 +32,9 @@ A list of class 'eeg_evoked' containing:
 \item{se}{Standard error (if return_se = TRUE)}
 \item{n_trials}{Number of trials averaged per condition}
 \item{channels}{Channel names}
+\item{channel_types}{Channel types ("eeg", "eog", "misc", "status", ...),
+copied from the epochs (NULL if the epochs have none)}
+\item{bads}{Channels marked bad, copied from the epochs}
 \item{times}{Time vector}
 \item{conditions}{Condition names}
 \item{sampling_rate}{Sampling rate}

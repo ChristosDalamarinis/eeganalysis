@@ -22,6 +22,7 @@ test_signal_99.csv
 *.png
 *.jinja
 *.csd
+*.rds
 *.lout
 *.lay
 *.mat

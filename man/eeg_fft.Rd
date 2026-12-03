@@ -12,6 +12,8 @@ eeg_fft(
   fmin = 0,
   fmax = NULL,
   remove_dc = TRUE,
+  channels = "eeg",
+  exclude = character(0),
   verbose = TRUE
 )
 }
@@ -19,18 +21,23 @@ eeg_fft(
 \item{input_obj}{An object of class 'eeg', 'eeg_epochs', or 'eeg_evoked'.}
 
 \item{n_fft}{Integer or NULL. FFT length. NULL (default) uses the signal
-length. Values > signal length zero-pad (interpolates the
-spectrum). Values < signal length truncate.}
+length. A larger value adds zeros after the window: the
+frequency points come closer together, and the height of a
+wave does not change. A smaller value uses only the first
+\code{n_fft} samples, and the window is made for those.}
 
 \item{window}{Character. Spectral window: "hann" (default), "hamming",
 "blackman", or "none". Windowing reduces spectral leakage
 at the cost of frequency resolution. Use "none" only when
 the signal length is an exact multiple of the frequency of
-interest.}
+interest. The amplitudes are corrected for the window (see
+Details).}
 
 \item{per_epoch}{Logical. Only relevant for 'eeg_epochs' input. If TRUE,
-compute FFT per epoch and store results in $epoch_power.
-Default: FALSE.}
+compute FFT per epoch and store results in $epoch_power
+(total power, no phase). If FALSE (default), average the
+epochs first and take the FFT of the averaged wave (only
+what is locked in time, with phase). See Details.}
 
 \item{fmin}{Numeric. Lower frequency bound in Hz for the returned
 spectrum (default: 0). Must be >= 0 and less than fmax.}
@@ -39,9 +46,21 @@ spectrum (default: 0). Must be >= 0 and less than fmax.}
 (default) retains all frequencies up to the Nyquist limit.
 Values above Nyquist are clamped with a warning.}
 
-\item{remove_dc}{Logical. If TRUE (default), subtract the channel mean
-before applying the window. This prevents DC energy from
-leaking into adjacent low-frequency bins.}
+\item{remove_dc}{Logical. If TRUE (default), subtract the mean of the
+samples that are used before applying the window. This
+prevents DC energy from leaking into adjacent
+low-frequency bins.}
+
+\item{channels}{Character or numeric. Which rows get a spectrum: channel
+types (\code{"eeg"} (default), \code{"eog"}, ..., or
+\code{"all"} for every row), channel names, or row numbers.
+Names and types are not mixed in one call. See Details.}
+
+\item{exclude}{Character or NULL. Channels to leave out although
+\code{channels} picked them: channel names, and
+\code{"bads"} for the channels in \code{input_obj$bads}.
+Default: nothing is left out (a channel marked bad still
+gets a spectrum). See Details.}
 
 \item{verbose}{Logical. Print a processing summary. Default: TRUE.}
 }
@@ -61,18 +80,90 @@ For 'eeg_epochs' input the behaviour is controlled by \code{per_epoch}:
 \itemize{
 \item FALSE (default): epochs are averaged in the time domain first
 (equivalent to FFT of the ERP), suitable for phase-locked activity.
+Only what is locked in time to the epoch is left; waves that start
+at a different moment in each epoch cancel out. The result has
+\code{$phase}.
 \item TRUE: FFT is computed per epoch; the mean power across epochs is
 stored in \code{$power} and individual epoch power in
-\code{$epoch_power} (3-D array).
+\code{$epoch_power} (3-D array). This is the total power in the
+epochs, but there is no \code{$phase} (it is NULL), because a mean
+of phases of waves that start at different moments means nothing.
 }
+\code{eeg_fft()} keeps \code{per_epoch = FALSE} as its default because of
+the phase. The PSD functions \code{\link{eeg_psd_welch}} and
+\code{\link{eeg_multitaper}}, and \code{\link{eeg_band_power}}, default to
+\code{per_epoch = TRUE}: for epochs of resting data, or of any activity
+that is not locked in time to the epoch, \code{per_epoch = FALSE} gives a
+result close to the noise floor (see "Epochs: two ways" in
+\code{\link{eeg_psd_welch}}).
 For 'eeg_evoked' input one spectrum is computed per condition.
+
+Bad annotations. For 'eeg' input, \code{eeg_fft()} makes one FFT of all the
+samples it is given, so it cannot leave a stretch out. Samples inside an
+annotation whose description starts with "bad" (any case) are part of the
+result, and the function gives a warning that says how many of the samples
+used lie inside such annotations. An example: 12 s at 512 Hz with a 10 Hz
+wave of 20 uV, noise (SD 5 uV) and two movement artefacts of 0.5 s (a 3 Hz
+wave of 400 uV) marked "BAD_movement": the delta total (0-4 Hz) is 0.4 uV^2
+without the artefacts and 12778 uV^2 with them. Use
+\code{\link{eeg_psd_welch}} or \code{\link{eeg_multitaper}}, which leave
+such stretches out by default (\code{reject_by_annotation = TRUE}), or cut
+the clean part of the recording out first. Only the samples that are used
+count: when \code{n_fft} is shorter than the signal, only the first
+\code{n_fft} samples go into the FFT. The result is the same with or
+without the warning. The warning has its own class,
+\code{"eeganalysis_fft_bad_annotation"} (besides \code{"warning"} and
+\code{"condition"}), so that a function that knows what it is doing can
+mute exactly this warning with a calling handler. For epochs and evoked
+input there is nothing to warn about: \code{epoch_eeg()} already leaves out
+the epochs that overlap a "bad" annotation.
+
+Units. \code{$amplitude} is the height (peak value) of each wave in uV: a
+5 uV sine that falls on a frequency point reads 5 uV with every window and
+every \code{n_fft}, because the spectrum is divided by the sum of the
+window over the real samples (not by \code{n_fft}). A sine that falls
+between two frequency points reads less (down to 4.24 uV with "hann" when
+it is exactly halfway). \code{$power} is the mean square of each wave in
+uV^2, the "spectrum" scaling of SciPy's periodogram: a sine of amplitude A
+has power A^2 / 2 (12.5 uV^2 for 5 uV), which is its variance; at 0 Hz,
+and at the top frequency when \code{n_fft} is even, power is
+amplitude^2. With \code{window = "none"} and no zeros added, the power
+added up over all frequencies equals the variance of the signal. With a
+window it adds up to more for noise (about 1.5 times with "hann"),
+because the correction is made for the height of single waves; for the
+power in frequency bands use \code{\link{eeg_psd_welch}} or
+\code{\link{eeg_multitaper}}.
+
+Which channels get a spectrum. By default only the channels of type "eeg"
+(\code{input_obj$channel_types}, see \code{\link{set_channel_types}}): the
+eye, heart, muscle, misc and status rows are left out, because they are not
+brain signals and would mix into every table or average made from the
+result. Channels marked bad stay in by default, so that they can still be
+looked at. \code{channels = "all"} gives every row. \code{channels} also
+takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
+row numbers, with the same rules as the \code{channels} of
+\code{\link{eeg_bandpass}}; names and row numbers come out in the order
+you write them (\code{c("Cz", "C3")} gives Cz, then C3), types and
+\code{"all"} in the order of the data table. \code{exclude} leaves channels
+out although \code{channels} picked
+them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
+channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
+marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The
+default gives 3 rows (C3, Cz, C4), \code{exclude = "bads"} gives 2 (C3, Cz)
+and \code{channels = "all"} gives all 7. An object without stored channel
+types (built by hand) counts every channel as "eeg" except one named
+"Status". With \code{verbose = TRUE} a message names the channels that were
+left out.
 }
 \examples{
 \dontrun{
   # Continuous EEG
   spec <- eeg_fft(eeg, window = "hann")
 
-  # Epoched data - per-epoch power (e.g. for induced oscillations)
+  # Epoched data - FFT of the averaged wave (what is locked in time, with phase)
+  spec <- eeg_fft(epochs)
+
+  # Epoched data - total power per epoch (no phase)
   spec <- eeg_fft(epochs, per_epoch = TRUE)
 
   # Evoked (condition-wise spectra)

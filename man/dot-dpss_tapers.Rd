@@ -4,7 +4,7 @@
 \alias{.dpss_tapers}
 \title{Slepian (multitaper) windows}
 \usage{
-.dpss_tapers(N, half_nbw, K)
+.dpss_tapers(N, half_nbw, K, ratios = FALSE)
 }
 \arguments{
 \item{N}{Integer. Window length in samples.}
@@ -13,9 +13,14 @@
 \code{N} divided by twice the sampling rate.}
 
 \item{K}{Integer. Number of windows (orders 0 to \code{K - 1}).}
+
+\item{ratios}{Logical. Also return the concentration ratios (default
+FALSE).}
 }
 \value{
-A \code{K} by \code{N} matrix, one window per row.
+With \code{ratios = FALSE}: a \code{K} by \code{N} matrix, one window
+per row. With \code{ratios = TRUE}: a list with that matrix as
+\code{tapers} and the \code{K} concentration ratios as \code{ratios}.
 }
 \description{
 The \code{K} smoothest windows of length \code{N} whose energy is most
@@ -32,11 +37,14 @@ the usual convention: even orders have a positive sum, odd orders start
 with a positive lobe.
 }
 \details{
-The package has an older function for Slepian windows,
-\code{.compute_dpss()} (used by \code{eeg_multitaper()}). It takes a dense
-eigen-decomposition of the full matrix, which is fine for short epochs
-(up to about 4096 samples) but far too slow for the pieces used here, and
-it cuts a symmetric window of \code{N} points instead of the periodic one.
+With \code{ratios = TRUE} the function also returns the concentration ratio
+of every window: the share of its energy that lies inside the band
+(between 0 and 1; the closer to 1, the less the window leaks). It is
+computed for the full window of \code{N + 1} points, from the
+autocorrelation of the window (Percival and Walden, 1993, p. 390): the sum
+over all lags of the autocorrelation times \code{sin(2 * pi * W * lag) /
+(pi * lag)}, with \code{2 * W} at lag 0, where \code{W = half_nbw / (N + 1)}.
+\code{eeg_multitaper()} uses the ratios as the weights of its tapers.
 }
 \references{
 Slepian, D. (1978). Prolate spheroidal wave functions, Fourier analysis, and

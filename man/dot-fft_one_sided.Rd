@@ -4,23 +4,48 @@
 \alias{.fft_one_sided}
 \title{Compute one-sided FFT amplitude, power, and phase for a single channel}
 \usage{
-.fft_one_sided(x, sr, n_fft)
+.fft_one_sided(x, sr, n_fft, window = "none", remove_dc = FALSE)
 }
 \arguments{
-\item{x}{Numeric vector. Signal (already windowed if desired).}
+\item{x}{Numeric vector. Signal, not windowed.}
 
 \item{sr}{Numeric. Sampling rate in Hz.}
 
-\item{n_fft}{Integer. FFT length (zero-pads or truncates x to this length).}
+\item{n_fft}{Integer. FFT length. A longer signal is cut to its first
+\code{n_fft} samples before the window; a shorter one gets zeros added
+after the window.}
+
+\item{window}{Character. "hann", "hamming", "blackman" or "none"
+(default), see \code{.make_window()}.}
+
+\item{remove_dc}{Logical. Subtract the mean of the samples that are used,
+before the window (default FALSE).}
 }
 \value{
 Named list: power, amplitude, phase (all length floor(n_fft/2)+1),
 and freqs (frequency vector in Hz).
 }
 \description{
-The amplitude spectrum is corrected for the one-sided representation
-(all bins except DC and Nyquist are doubled) and normalised by n_fft,
-yielding peak amplitudes in the same units as the input signal (uV).
-Power = amplitude^2.  Phase = Arg(FFT).
+The steps, in this order: keep the samples that are used (the first
+\code{n_fft} if the signal is longer), remove their mean if asked, multiply
+them by the window, add zeros up to \code{n_fft} if the signal is shorter,
+and take the FFT. The window is made for the samples that are used, so
+cutting never leaves half a window, and the zeros come after the window.
+}
+\details{
+Amplitude: |X| divided by the sum of the window over the real samples (not
+by \code{n_fft}), doubled on every bin that has a mirror twin in the dropped
+half. So neither the window nor the added zeros make a wave smaller: a sine
+of amplitude A (uV) that falls on a bin reads A with any window and any
+\code{n_fft}.
+
+Power: the mean square of each wave, |X|^2 divided by the square of the sum
+of the window, doubled on the same bins (the "spectrum" scaling of SciPy's
+periodogram). A sine of amplitude A has power A^2 / 2, its variance; the
+bin at 0 Hz and, for an even \code{n_fft}, the top bin have no twin, and
+there power = amplitude^2. With no window and no zeros added, the power
+added up over all bins equals the mean square of the signal.
+
+Phase = Arg(FFT).
 }
 \keyword{internal}

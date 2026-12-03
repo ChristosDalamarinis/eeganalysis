@@ -10,11 +10,14 @@ eeg_multitaper(
   n_tapers = NULL,
   segment_length = 2,
   overlap = 0.5,
-  per_epoch = FALSE,
+  per_epoch = TRUE,
   fmin = 0,
   fmax = NULL,
   remove_dc = TRUE,
   low_bias = TRUE,
+  reject_by_annotation = TRUE,
+  channels = "eeg",
+  exclude = character(0),
   verbose = TRUE
 )
 }
@@ -25,18 +28,29 @@ eeg_multitaper(
 Controls bias-variance trade-off. Larger values = more smoothing.
 Typical EEG range: 2-8.}
 
-\item{n_tapers}{Integer or NULL. Number of tapers. NULL (default)
-uses 2 * time_bandwidth - 1, the maximum that maintains good spectral
-concentration. Must be >= 1 and <= 2 * time_bandwidth - 1.}
+\item{n_tapers}{Integer or NULL. Number of tapers to ask for. NULL
+(default) asks for floor(2 * time_bandwidth) tapers, 8 for NW = 4. With
+\code{low_bias = TRUE} (the default) the last of them is usually dropped,
+because its ratio is about 0.7 (below 0.9), so NW = 4 uses 7 tapers; with
+\code{low_bias = FALSE} all of them are used, each weighted by its ratio.
+Must be >= 1. Asking for more than floor(2 * time_bandwidth) gives a
+warning: the tapers after that keep less than a third of their energy
+inside the half-bandwidth.}
 
 \item{segment_length}{Numeric. Segment length in seconds for 'eeg' input
-(default: 2.0). Ignored for 'eeg_epochs' and 'eeg_evoked'.}
+(default: 2.0). Ignored for 'eeg_epochs' and 'eeg_evoked'. A value as
+long as the recording, or longer, makes the whole recording one segment
+(see Details).}
 
 \item{overlap}{Numeric in [0, 1). Fractional overlap between segments
 for 'eeg' input (default: 0.5). Ignored for epochs/evoked.}
 
-\item{per_epoch}{Logical. For 'eeg_epochs': compute multitaper PSD per
-epoch then average (TRUE), or average epochs first (FALSE). Default: FALSE.}
+\item{per_epoch}{Logical. For 'eeg_epochs': TRUE (default) computes the
+multitaper PSD of each epoch on its own and averages these PSDs (the
+individual PSDs are kept in \code{$epoch_power}); FALSE averages the
+epochs in the time domain first and computes the PSD of the averaged
+wave, which keeps only what is locked in time to the epoch. See "Epochs:
+two ways" in Details.}
 
 \item{fmin}{Numeric. Lower frequency bound in Hz for the returned
 spectrum (default: 0). Must be >= 0 and less than fmax.}
@@ -50,10 +64,32 @@ before applying tapers on every analysis segment. Prevents DC energy from
 leaking into adjacent low-frequency bins.}
 
 \item{low_bias}{Logical. If TRUE (default), discard any DPSS taper
-whose spectral concentration eigenvalue is below 0.9. Higher-order tapers
-with low eigenvalues leak energy from outside the target band, biasing the
+whose spectral concentration ratio is 0.9 or less. Higher-order tapers
+with low ratios leak energy from outside the target band, biasing the
 PSD estimate. Keeping only well-concentrated tapers reduces bias at a small
-variance cost (fewer tapers = slightly less averaging).}
+variance cost (fewer tapers = slightly less averaging). The tapers that
+are kept are averaged with their ratios as weights.}
+
+\item{reject_by_annotation}{Logical. Only used for continuous 'eeg' input.
+If TRUE (default), every sample covered by an annotation whose
+description starts with "bad" (any case, e.g. "BAD_peak" from
+\code{\link{annotate_amplitude}}) is left out: the segments are laid out
+only inside the clean stretches between those annotations, and a clean
+stretch shorter than one segment is not used. The annotation's channel
+column is ignored: a bad stretch is left out for every channel, the same
+rule \code{\link{eeg_psd_welch}} uses. It is an error when every sample is
+bad, or when no clean stretch is as long as one segment. FALSE uses every
+sample. See "Bad annotations" in Details.}
+
+\item{channels}{Character or numeric. Which rows get a spectrum:
+channel types (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"}
+for every row), channel names, or row numbers. Names and types are not
+mixed in one call. See Details.}
+
+\item{exclude}{Character or NULL. Channels to leave out although
+\code{channels} picked them: channel names, and \code{"bads"} for the
+channels in \code{input_obj$bads}. Default: nothing is left out (a channel
+marked bad still gets a spectrum). See Details.}
 
 \item{verbose}{Logical. Print processing summary. Default: TRUE.}
 }
@@ -65,32 +101,142 @@ An object of class 'eeg_spectrum'. Output units are uV^2/Hz.
 \description{
 Estimates the PSD using the multitaper method (Thomson, 1982). Multiple
 orthogonal Discrete Prolate Spheroidal Sequences (DPSS / Slepian tapers)
-are applied to the signal; the resulting periodograms are averaged. This
-approach simultaneously controls spectral leakage (bias) and reduces
-variance without the frequency-resolution loss of simple averaging.
+are applied to the signal; the resulting periodograms are averaged (with
+weights, see below). This approach simultaneously controls spectral leakage
+(bias) and reduces variance without the frequency-resolution loss of simple
+averaging.
 }
 \details{
+The tapers are periodic Slepian windows: each one is the symmetric window
+of n + 1 points with its last point dropped, the usual form for spectra.
+Every taper has a concentration ratio, the share of its energy that stays
+inside the half-bandwidth W (between 0 and 1; the closer to 1, the less
+power from other frequencies leaks in). The periodograms are averaged with
+these ratios as weights, so a taper that leaks more counts a little less.
+For example, with NW = 4 and a 1 s epoch at 512 Hz the seven ratios are
+1.000, 1.000, 1.000, 1.000, 0.999, 0.993 and 0.937, so the seventh taper
+counts about 6 percent less than the first.
+
 The key parameter is \code{time_bandwidth} (NW): larger values give more
 spectral smoothing but coarser frequency resolution. For EEG, NW = 4
-(with k = 7 tapers) is a common default. The spectral half-bandwidth is
-W = NW / (n * Fs) Hz, controlling the minimum resolvable frequency
-separation.
+(7 tapers used) is a common default. The spectral half-bandwidth is
+W = NW * Fs / n Hz, where n is the number of samples in one segment (or
+epoch): W is NW divided by the segment length in seconds. A wave at
+frequency f is spread over f - W to f + W, so frequencies closer together
+than about 2W cannot be told apart. With NW = 4, a 2 s segment gives
+W = 2 Hz and a 1 s epoch gives W = 4 Hz.
 
 For 'eeg' input the signal is divided into segments of length
 \code{segment_length} seconds (with \code{overlap}) and multitaper PSD
 is computed per segment then averaged. For 'eeg_epochs' input multitaper
 PSD is computed on the full epoch (no segmentation).
+
+Epochs: two ways. For 'eeg_epochs' input the \code{per_epoch} argument
+chooses between two different questions:
+\itemize{
+\item \code{per_epoch = TRUE} (default) makes the multitaper PSD of every
+epoch on its own and then averages these PSDs. Every epoch counts with
+its own size, whatever the moment at which a wave starts in it, so this
+is the total power in the epochs. It is also what other EEG software
+does by default for epochs, and the way to get band power from epochs.
+\item \code{per_epoch = FALSE} averages the epochs into one wave first and
+makes the PSD of that wave. Only what appears at the same moment in
+every epoch is left (for example a brain response locked to a
+stimulus). Waves that start at a different moment in each epoch cancel
+out, like + and -.
+}
+An example with 40 epochs of 2 s, each holding noise (SD 5 uV) and a 10 Hz
+wave that starts at a random moment in each epoch: the alpha PSD (8-12 Hz)
+is 19.83 uV^2/Hz with \code{per_epoch = TRUE} and 1.08 uV^2/Hz with
+\code{per_epoch = FALSE}, about 5 percent. At 30-100 Hz the noise cancels
+as well, and \code{per_epoch = FALSE} keeps about 2 percent, close to
+1 / 40 epochs. If the wave starts at the same moment in every epoch, both
+ways give about the same (19.97 and 19.79 uV^2/Hz). Use
+\code{per_epoch = FALSE} only when the part that is locked in time is what
+you want: for epochs of resting data, or of any activity that is not locked
+in time to the epoch, it gives a result close to the noise floor, and
+nothing warns you.
+
+For 'eeg' input the result depends on \code{segment_length}. Short
+segments (the default, 2 s) give a steady spectrum: W = NW / 2 s = 2 Hz,
+a frequency point every 0.5 Hz, and the average over many segments changes
+little from one recording to the next. But a peak narrower than about 2W
+comes out lower and wider than it really is (in a test with an alpha peak
+2 Hz wide, the value at the top of the peak was about 40 percent too low).
+Setting \code{segment_length} to the length of the recording (or any
+larger value) uses one set of tapers over the whole recording, as some
+other software does by default: W is then NW divided by the length of the
+recording (0.067 Hz for 60 s), and peaks keep their real height on
+average, but every value is much noisier (with 7 tapers it jumps by about
+40 percent from one frequency to the next). Power added up over a
+frequency band differs much less between the two (by about 7 percent for
+8-12 Hz in the same test). \code{$segment_length} in the result is the
+length that was actually used.
+
+Bad annotations. For 'eeg' input, every sample inside an annotation whose
+description starts with "bad" (any case) is left out, the same way
+\code{\link{eeg_psd_welch}} does it (see \code{reject_by_annotation}). The
+recording is split into the clean stretches between the bad ones, segments
+of \code{segment_length} seconds (with \code{overlap}) are laid out inside
+each clean stretch, and every segment counts the same in the average. A
+clean stretch shorter than one segment holds no whole segment and is not
+used: the tapers are made for one segment length, so a shorter piece cannot
+be analysed with them (\code{eeg_psd_welch()} can analyse a shorter piece,
+multitaper cannot). Without a bad annotation the segments are exactly the
+same as before. An example: 12 s at 512 Hz with a 10 Hz wave of 20 uV, noise
+(SD 5 uV) and two movement artefacts of 0.5 s (a 3 Hz wave of 400 uV, at 4.0
+and 5.0 s) marked "BAD_movement". The delta total (0-4 Hz) was 0.49 uV^2
+with the marked stretches left out (the same recording without the
+artefacts gives 0.45 uV^2) and 5610 uV^2 without leaving them out
+(\code{reject_by_annotation = FALSE}), more than 10000 times too much.
+Other EEG software cannot do this with multitaper at all: it stops with an
+error when a recording has bad annotations.
+
+The result is a power spectral density in uV^2 per Hz, the same unit as
+\code{\link{eeg_psd_welch}}: adding it up over all frequencies (each value
+times the frequency step) gives back the power of the signal (the mean of
+its squared values, after removing its mean). For example, a 10 Hz sine
+wave of 20 uV has a power of 20^2 / 2 = 200 uV^2, and its multitaper PSD
+adds up to 200 uV^2 at any sampling rate.
+
+Which channels get a spectrum. By default only the channels of type "eeg"
+(\code{input_obj$channel_types}, see \code{\link{set_channel_types}}): the
+eye, heart, muscle, misc and status rows are left out, because they are not
+brain signals and would mix into every table or average made from the
+result. Channels marked bad stay in by default, so that they can still be
+looked at. \code{channels = "all"} gives every row. \code{channels} also
+takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
+row numbers, with the same rules as the \code{channels} of
+\code{\link{eeg_bandpass}}; names and row numbers come out in the order
+you write them (\code{c("Cz", "C3")} gives Cz, then C3), types and
+\code{"all"} in the order of the data table. \code{exclude} leaves channels
+out although \code{channels} picked
+them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
+channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
+marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The
+default gives 3 rows (C3, Cz, C4), \code{exclude = "bads"} gives 2 (C3, Cz)
+and \code{channels = "all"} gives all 7. An object without stored channel
+types (built by hand) counts every channel as "eeg" except one named
+"Status". With \code{verbose = TRUE} a message names the channels that were
+left out.
 }
 \examples{
 \dontrun{
-  # Default: NW = 4, k = 7 tapers
+  # Default: NW = 4, 8 tapers asked for, 7 used (low_bias = TRUE)
   psd <- eeg_multitaper(eeg)
 
   # More smoothing (wider half-bandwidth)
   psd <- eeg_multitaper(eeg, time_bandwidth = 6)
 
-  # Epochs: per-epoch multitaper PSD
-  psd <- eeg_multitaper(epochs, per_epoch = TRUE)
+  # Epochs: the PSD of each epoch, then the average (the default)
+  psd <- eeg_multitaper(epochs)
+
+  # Epochs: the PSD of the averaged wave, only what is locked in time
+  psd_locked <- eeg_multitaper(epochs, per_epoch = FALSE)
+
+  # Continuous EEG: stretches marked "bad" are left out (the default); use
+  # every sample, also inside the "bad" annotations
+  psd_all <- eeg_multitaper(eeg, reject_by_annotation = FALSE)
 }
 
 }

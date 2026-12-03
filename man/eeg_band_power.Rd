@@ -6,73 +6,368 @@
 \usage{
 eeg_band_power(
   input_obj,
-  bands = list(delta = c(0.5, 4), theta = c(4, 8), alpha = c(8, 13), beta = c(13, 30),
-    gamma = c(30, 100)),
+  bands = list(delta = c(0, 4), theta = c(4, 8), alpha = c(8, 12), beta = c(12, 30),
+    gamma = c(30, 45)),
   method = c("welch", "fft", "multitaper"),
   relative = FALSE,
   verbose = TRUE,
+  measure = c("total", "average"),
+  relative_to = c("bands", "spectrum"),
+  channels = "eeg",
+  exclude = character(0),
   ...
 )
 }
 \arguments{
-\item{input_obj}{An \code{eeg_spectrum} object (output of \code{eeg_fft()},
-\code{eeg_psd_welch()}, or \code{eeg_multitaper()}), or a raw 'eeg',
+\item{input_obj}{An \code{eeg_spectrum} object (output of
+\code{eeg_psd_welch()} or \code{eeg_multitaper()}; not of
+\code{eeg_fft()}, see "Method fft" in Details), or a raw 'eeg',
 'eeg_epochs', or 'eeg_evoked' object.}
 
 \item{bands}{A named list where each element is \code{c(low_hz, high_hz)}.
-Defaults to the five canonical EEG bands. Custom example:
-\code{list(low_alpha = c(8, 10), high_alpha = c(10, 13))}.}
+Defaults to the five bands delta 0-4, theta 4-8, alpha 8-12, beta 12-30 and
+gamma 30-45 Hz (see "Default bands" in Details). Custom example:
+\code{list(low_alpha = c(8, 10), high_alpha = c(10, 12))}.}
 
 \item{method}{Character. Method used when \code{input_obj} is a raw EEG
 object: "welch" (default), "fft", or "multitaper". Ignored when
-\code{input_obj} is already an \code{eeg_spectrum}.}
+\code{input_obj} is already an \code{eeg_spectrum}. "fft" uses one FFT
+of the whole recording, turned into power per Hz (see "Method fft" in
+Details).}
 
-\item{relative}{Logical. If TRUE, return relative band power (each band
-divided by the sum of all requested bands). Default: FALSE (absolute
-power in uV^2).}
+\item{relative}{Logical. If TRUE, return relative band power: the total of
+each band divided by another total, chosen with \code{relative_to} (by
+default the sum of the totals of all requested bands). Works with
+\code{measure = "total"} only. Default: FALSE (absolute power in uV^2).}
 
 \item{verbose}{Logical. Print a band power summary table. Default: TRUE.}
 
+\item{measure}{Character. Which number to give for each band:
+"total" (default) - the total power in the band, in uV^2 (the area under
+the PSD between the band edges); "average" - the average height of the
+PSD at the frequency points strictly inside the band, in uV^2/Hz. See
+"Total or average" and "Band edges" in Details. With "average", a band
+with no frequency point strictly inside it gives NA; with "total", only
+a band that lies completely outside the frequencies of the PSD gives NA.}
+
+\item{relative_to}{Character, used only with \code{relative = TRUE}. What
+the total of each band is divided by: "bands" (default) - the sum of the
+totals of all requested bands, so the shares add up to 1; "spectrum" - the
+total power of the whole spectrum, from its first to its last frequency
+(the power outside the bands counts too), so the shares add up to less
+than 1 whenever some power lies outside the bands. With "bands", bands that
+overlap give a warning, because the overlapping part is counted twice.
+Given without \code{relative = TRUE} it is ignored, with a warning. See
+"Relative power" in Details, with an example and what follows from the
+choice.}
+
+\item{channels}{Character or numeric. Which rows get a band power: channel
+types (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for
+every row), channel names, or row numbers. Names and types are not mixed
+in one call. Used when \code{input_obj} is a raw EEG object; ignored, with
+a warning, for an \code{eeg_spectrum}. See "Which channels" in Details.}
+
+\item{exclude}{Character or NULL. Channels to leave out although
+\code{channels} picked them: channel names, and \code{"bads"} for the
+channels in \code{input_obj$bads}. Default: nothing is left out (a channel
+marked bad still gets a row). Used and ignored like \code{channels}.}
+
 \item{...}{Additional arguments passed to the underlying spectral
-function when \code{input_obj} is a raw EEG object (e.g. window_length).}
+function when \code{input_obj} is a raw EEG object (e.g. window_length,
+\code{per_epoch} for epochs: TRUE by default, see "Epochs" in Details, or
+\code{reject_by_annotation} for continuous data with "welch" and
+"multitaper": TRUE by default, see "Bad annotations" in Details).}
 }
 \value{
 For 'eeg' and 'eeg_epochs' input (or an \code{eeg_spectrum} derived
 from them): a data frame with one row per channel and one column per band.
 For 'eeg_evoked' input: a named list of such data frames, one per condition.
+The numbers are in uV^2 with \code{measure = "total"}, in uV^2/Hz with
+\code{measure = "average"}, and shares between 0 and 1 with
+\code{relative = TRUE} (adding up to 1 with \code{relative_to = "bands"},
+to less than 1 with \code{relative_to = "spectrum"} when some power lies
+outside the bands).
 }
 \description{
-Computes the power in canonical EEG frequency bands (delta, theta, alpha,
-beta, gamma) using trapezoidal integration over the PSD. Accepts either
-a pre-computed \code{eeg_spectrum} object or a raw EEG object (in which
-case a Welch PSD is computed internally).
+Gives one number per channel for each EEG frequency band (delta, theta,
+alpha, beta, gamma by default). Accepts either a pre-computed
+\code{eeg_spectrum} object or a raw EEG object (in which case a Welch PSD
+is computed internally). With \code{measure} you choose which number: the
+total power in the band (default, in uV^2) or the average height of the
+PSD inside the band (in uV^2/Hz). See "Total or average" below.
 }
 \details{
-Default frequency bands follow standard EEG conventions:
+Default frequency bands (the same bands that other widely used EEG software
+uses for its band maps):
 \itemize{
-\item delta: 0.5-4 Hz
+\item delta: 0-4 Hz
 \item theta: 4-8 Hz
-\item alpha: 8-13 Hz
-\item beta:  13-30 Hz
-\item gamma: 30-100 Hz
+\item alpha: 8-12 Hz
+\item beta:  12-30 Hz
+\item gamma: 30-45 Hz
 }
 Custom bands can be supplied as a named list of \code{c(low_hz, high_hz)} pairs.
+
+Default bands. Other bands are also in use: alpha 8-13 Hz, beta 13-30 Hz,
+delta starting at 0.5 Hz and gamma going up to 100 Hz are common too. Neither
+choice is wrong, but they give different numbers for the same recording.
+The default bands above were chosen for two reasons. First, gamma stops at
+45 Hz, below the 50 Hz (or 60 Hz) hum of the mains and below most muscle
+activity, so these do not end up in gamma. In a test on simulated EEG
+(5 minutes, 500 Hz), gamma from 30 to 100 Hz held about 3 times the power of
+gamma from 30 to 45 Hz (18.5 against 6.25 uV^2), and a 50 Hz hum of 3 uV, a
+power of 3^2 / 2 = 4.5 uV^2, raised the first to 23.1 uV^2 and left the
+second at 6.25 uV^2. Second, the numbers can be compared with those of
+other EEG software that uses the same bands. Delta starts at 0 Hz, so very
+slow drift in the signal counts in delta: filter the data first (see
+\code{\link{eeg_bandpass}}) if the recording has such drift. To use the
+other bands, give them with \code{bands} (see the last example). In the same
+test, at Fz and O1, those other bands gave a delta total 14 to 15 percent
+lower (0.5-4 against 0-4 Hz), an alpha total 2 to 10 percent higher (8-13
+against 8-12 Hz) and a beta total 8 to 10 percent lower (13-30 against
+12-30 Hz), and the same theta total (4-8 Hz in both).
+
+Total or average. A PSD from \code{eeg_psd_welch()} or
+\code{eeg_multitaper()} gives, for every frequency point, the power in a
+1 Hz wide piece of the spectrum at that frequency (uV^2/Hz). A band can be
+turned into one number from these values in two ways:
+\itemize{
+\item \code{measure = "total"} (default) adds the pieces up: the area
+under the PSD from one band edge to the other (see "Band edges"
+below). The unit is uV^2. It says how much power the band holds: a
+20 uV sine at 10 Hz has a power of 20^2 / 2 = 200 uV^2, and the alpha
+total is about 200 uV^2 however wide the band is made.
+\item \code{measure = "average"} takes the plain average of the PSD
+values at the frequency points strictly inside the band (a point
+exactly on an edge is left out). The unit stays uV^2/Hz. It says how
+high the PSD is, on average, inside the band. This is the number some
+other EEG software colours its band maps with.
+}
+The two answer different questions, so a total and an average cannot be
+compared with each other. An example with 60 s of noise plus a 20 uV sine
+at 10 Hz (Welch, frequency points 0.25 Hz apart), alpha band 8-12 Hz (the
+default): the total is 199.6 uV^2 and the average is 53.2 uV^2/Hz. The
+average depends on the width of the band: the same sine in a wider 8-13 Hz
+band gives an average of 42.0 uV^2/Hz (the same power shared over more Hz),
+while the total stays near 200 uV^2 (199.7). With noise alone (a flat PSD)
+it is the other way round: the averages of all bands are about the same,
+and the total of a wide band is larger (beta, 18 Hz wide, holds about 4.5
+times the total of theta, 4 Hz wide).
+
+Average x band width is roughly the total: very close for a flat PSD, and a
+little higher for a sharp peak (213 instead of 200 uV^2 in the example
+above), because the 15 points strictly inside 8-12 Hz cover only
+15 x 0.25 = 3.75 Hz, not 4 Hz.
+
+Band edges. The PSD has values only at fixed frequency points, for example
+every 0.25 Hz (Welch with its default pieces of 2048 samples at 512 Hz) or
+every 1 Hz (the same pieces at 2048 Hz). A band edge often falls between
+two points. For the total, each point stands for the stretch of
+frequencies around it (from half way to the point below to half way to the
+point above), and the band adds up, for every point, its PSD value x the
+part of its stretch that lies inside the band. An example with points
+every 1.25 Hz and the theta band 4-8 Hz: the point at 3.75 Hz stands for
+3.125-4.375 Hz, of which 0.375 Hz lies inside theta; the points at 5 and
+6.25 Hz count fully (1.25 Hz each); the point at 7.5 Hz stands for
+6.875-8.125 Hz, of which 1.125 Hz lies inside; together 4 Hz, the whole
+band. Adding up only from the first point inside the band (5 Hz) to the
+last one (7.5 Hz) would cover 5-7.5 Hz and lose the rest: with a flat PSD
+of 1 uV^2/Hz, theta would come out 2.5 instead of 4 uV^2. Bands that touch
+(theta 4-8 and alpha 8-12 Hz) share the stretch at their common edge, so
+no frequency is lost and none is counted twice. When both edges of a band
+sit exactly on frequency points, the total is the same as the area made of
+trapezoids between neighbouring points. A band reaching past the last
+frequency of the PSD (for example gamma up to 45 Hz when the sampling
+rate is 64 Hz, so the PSD ends at 32 Hz) is counted only up to that last
+frequency.
+
+With the default bands (edges at 0, 4, 8, 12, 30 and 45 Hz) and the default
+Welch pieces (2048 samples), every band edge sits on a frequency point at
+256, 512, 1024 and 2048 Hz (the points are then 0.125, 0.25, 0.5 and 1 Hz
+apart). At other sampling rates, for example 500 Hz (points 0.244 Hz
+apart), some edges fall between two points and are counted as described
+above. Longer pieces put the points closer together:
+\code{eeg_band_power(eeg, window_length = 4)} gives points every 0.25 Hz.
+
+Method "fft". \code{eeg_fft()} gives, at each frequency point, the power
+of the wave there (uV^2): a 20 uV sine reads 200 uV^2 at its frequency,
+however long the recording is. These values are not power per Hz, so they
+cannot be added up over a band as they are: multiplied by the Hz each
+point stands for, the same sine would give an alpha total of 75, 30 and
+7.5 uV^2 for recordings of 4, 10 and 40 s (with the default "hann" window)
+instead of 200 uV^2, because the points come closer together as the
+recording gets longer. With \code{method = "fft"} the values are
+therefore turned into power per Hz first, from the same single FFT of the
+whole recording (the "density" scaling of SciPy's periodogram), and the
+alpha total is 200 uV^2 at every length. \code{eeg_fft()} itself still
+gives the power at each point; its options (\code{window}, \code{n_fft},
+\code{remove_dc}, \code{per_epoch}) can be given through \code{...}. Because the whole
+recording is one piece, nothing is averaged: for noise-like signals the
+numbers vary more than with Welch, which averages many pieces. A spectrum
+already made with \code{eeg_fft()} is not accepted (it stops with a
+message): it does not record how many real samples went into it, so it
+cannot be turned into power per Hz.
+
+Epochs. For 'eeg_epochs' input the band power is worked out from the
+spectrum of each epoch, and these spectra are then averaged
+(\code{per_epoch = TRUE}), with every method ("welch", "multitaper" and
+"fft"; \code{eeg_fft()} has \code{per_epoch = FALSE} as its own default
+because of the phase, but here it is set to TRUE). This is the total power
+in the epochs. Averaging the epochs into one wave first
+(\code{per_epoch = FALSE}, given through \code{...}) keeps only what is
+locked in time to the epoch: waves that start at a different moment in each
+epoch, such as alpha in resting data, cancel out, and the band power comes
+out close to the noise floor, with no warning. In a test with 40 epochs of
+2 s, each holding noise and a 10 Hz wave that starts at a random moment, the
+alpha total (8-12 Hz) at one channel was 71.8 uV^2 with
+\code{per_epoch = TRUE} and 3.9 uV^2 with \code{per_epoch = FALSE}. A
+spectrum that was already made keeps the choice that was made when it was
+computed. See "Epochs: two ways" in \code{\link{eeg_psd_welch}}.
+
+Bad annotations. For continuous 'eeg' input, samples inside an annotation
+whose description starts with "bad" (any case) are left out with the
+methods "welch" and "multitaper" (\code{reject_by_annotation = TRUE}, which
+can be given through \code{...}): the recording is split into the clean
+stretches between the bad ones and each stretch is analysed on its own. The
+method "fft" makes one FFT of all the samples and cannot leave a stretch
+out, so it uses every sample and gives a warning when some of them lie
+inside "bad" annotations. In a test with 12 s at 512 Hz and two movement
+artefacts marked "BAD_movement", the delta total (0-4 Hz) was 0.5 uV^2 with
+"welch" and 0.49 uV^2 with "multitaper" (0.45 uV^2 for the same recording
+without the artefacts), and 12778 uV^2 with "fft". A spectrum that was
+already made keeps what was done when it was computed.
+
+Relative power. With \code{relative = TRUE} the function gives, for each
+band, its share of the power: the total of the band divided by another
+total. Which other total is chosen with \code{relative_to}, and the two
+choices give different numbers. An example with made-up round numbers (one
+channel; how much of all the power sits in each place, out of 100):
+\tabular{lr}{
+delta (0-4 Hz) \tab 20 \cr
+theta (4-8 Hz) \tab 6 \cr
+alpha (8-12 Hz) \tab 47 \cr
+beta (12-30 Hz) \tab 8 \cr
+gamma (30-45 Hz) \tab 4 \cr
+above 45 Hz \tab 15 \cr
+}
+\itemize{
+\item \code{relative_to = "bands"} (default) adds up only the bands that
+were asked for: 20 + 6 + 47 + 8 + 4 = 85. It then divides alpha by that:
+47 / 85 = about 0.55.
+\item \code{relative_to = "spectrum"} divides by everything, including
+the 15 that sit outside the bands: 47 / 100 = 0.47. This is how some
+other EEG software works out its relative band power (small differences
+remain, because that software adds up only the frequency points strictly
+inside a band).
+}
+Neither is wrong. They just divide by different totals. What follows from
+that:
+\enumerate{
+\item With \code{"bands"} the shares always add up to 1. With
+\code{"spectrum"} they add up to less (0.85 in the example), because
+the power outside the bands is part of the total but is never given to
+any band. If the bands cover the whole spectrum, nothing lies outside
+and both choices give the same numbers.
+\item With \code{"bands"} the total depends on which bands you ask for. If
+you ask for only alpha and beta, alpha becomes 47 / (47 + 8) = 0.85.
+With \code{"spectrum"} alpha stays 0.47 whichever bands you ask for.
+\item Power outside the bands, with the default bands the power above
+45 Hz (for example the 50 Hz hum of the mains, or muscle activity), is
+left out of the total with \code{"bands"} and is part of it with
+\code{"spectrum"}. In a test on simulated EEG, adding a 50 Hz hum of
+3 uV left alpha at O1 at 0.555 with \code{"bands"}, and moved it from
+0.469 to 0.457 with \code{"spectrum"}.
+\item Slow drift in the signal (for example in a recording that was not
+filtered) puts power near 0 Hz. With the default bands delta starts at
+0 Hz, so the drift counts in delta with both choices, and every other
+share gets smaller: in a test with a 40 uV drift at 0.1 Hz, alpha at O1
+went from 0.555 to 0.302 with \code{"bands"} and from 0.469 to 0.275
+with \code{"spectrum"}. A high-pass filter before the spectrum is
+computed takes most of such drift away. If delta starts higher, as in
+the bands that were the default before (delta 0.5-4, theta 4-8, alpha
+8-13, beta 13-30, gamma 30-100 Hz), \code{"bands"} leaves the drift out
+of the total, so alpha moved only from 0.54 to 0.52 in the same test,
+while \code{"spectrum"} still counts it and alpha dropped from 0.48 to
+0.28.
+\item With \code{"bands"}, bands that overlap (for example alpha 8-12 Hz
+and upper alpha 10-12 Hz) are counted twice in the total, so every
+share comes out too small. The function then gives a warning that names
+the bands. Bands that only touch (4-8 Hz and 8-12 Hz) are fine. With
+\code{"spectrum"} overlap does no harm, because every band is divided by
+the same total.
+}
+"The whole spectrum" runs from the first to the last frequency in the
+spectrum. With the default Welch spectrum that is from 0 Hz up to half the
+sampling rate (250 Hz for a 500 Hz recording), so anything high up, such as
+muscle activity or amplifier noise, is part of the total. If the spectrum
+was limited with \code{fmin} and \code{fmax} (for example \code{fmax = 45}),
+only that range counts, and the shares are shares of the power between
+\code{fmin} and \code{fmax}. A missing value anywhere in the spectrum of a
+channel makes the total of that channel, and so all its shares, missing.
+
+Which one to use. Use \code{"bands"} (the default, and what the function
+always did) when the question is how the power inside the bands is split
+between them. Use \code{"spectrum"} when you want each band's share of all
+the power, for example to compare with numbers made that way by other EEG
+software. \code{relative_to} is used only together with
+\code{relative = TRUE}; given without it, the function warns and gives the
+totals in uV^2.
+
+Which channels. A raw 'eeg', 'eeg_epochs' or 'eeg_evoked' object gets a
+row for the channels of type "eeg" only (\code{input_obj$channel_types}, see
+\code{\link{set_channel_types}}), because the eye, heart, muscle, misc and
+status rows are not brain signals and spoil any average or map made from
+the table: in a test with three brain channels and a trigger row of 0 and
+255, the delta total was 0.2 to 0.3 uV^2 in the brain channels and 15400
+uV^2 in the trigger row. Channels marked bad stay in by default.
+\code{channels = "all"} gives every row; \code{channels} also takes channel
+names, other types and row numbers, and \code{exclude = "bads"} leaves out
+the channels in \code{input_obj$bads} (see \code{\link{eeg_psd_welch}} for
+the rules). Both are handed to the function that makes the spectrum, so
+they have no effect on an \code{eeg_spectrum} given as input (the function
+warns): choose the channels when that spectrum is made.
 }
 \examples{
 \dontrun{
   # From raw EEG (Welch PSD computed internally)
   bp <- eeg_band_power(eeg)
 
+  # Average height of the PSD in each band (uV^2/Hz) instead of the total
+  bp_avg <- eeg_band_power(eeg, measure = "average")
+
   # From a pre-computed spectrum
   psd  <- eeg_psd_welch(eeg)
   bp   <- eeg_band_power(psd)
 
-  # Relative band power
+  # Epochs: band power from the spectrum of each epoch (the default), or
+  # from the averaged wave, which keeps only what is locked in time
+  bp_ep     <- eeg_band_power(epochs)
+  bp_locked <- eeg_band_power(epochs, per_epoch = FALSE)
+
+  # Relative band power: each band's share of the sum of the bands asked for
+  # (the shares add up to 1)
   bp_rel <- eeg_band_power(eeg, relative = TRUE)
+
+  # Relative band power as a share of ALL the power in the spectrum (the
+  # power above 45 Hz counts in the total, so the shares add up to less
+  # than 1)
+  bp_rel_all <- eeg_band_power(eeg, relative = TRUE, relative_to = "spectrum")
 
   # Custom bands
   bp_custom <- eeg_band_power(eeg,
-    bands = list(low_alpha = c(8, 10), high_alpha = c(10, 13)))
+    bands = list(low_alpha = c(8, 10), high_alpha = c(10, 12)))
+
+  # The other common bands: delta from 0.5 Hz, alpha 8-13 Hz, beta 13-30 Hz
+  # and gamma up to 100 Hz (gamma then also holds the 50 or 60 Hz hum of
+  # the mains and muscle activity, see "Default bands" in Details)
+  bands_wide <- list(delta = c(0.5, 4), theta = c(4, 8), alpha = c(8, 13),
+                     beta = c(13, 30), gamma = c(30, 100))
+  bp_wide <- eeg_band_power(eeg, bands = bands_wide)
+
+  # Channels: by default only the brain channels (type "eeg") get a row.
+  # Leave out the ones marked bad as well, or keep every row
+  bp_good <- eeg_band_power(eeg, exclude = "bads")
+  bp_all  <- eeg_band_power(eeg, channels = "all")
 }
 
 }

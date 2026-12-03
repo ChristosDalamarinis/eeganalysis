@@ -36,12 +36,14 @@ eeg_multitaper() - Multitaper spectral estimation using Discrete Prolate
 Spheroidal Sequences (DPSS / Slepian tapers). Provides
 an optimal bias-variance trade-off via multiple
 orthogonal tapers. Low-bias mode (default) retains only
-tapers with spectral concentration eigenvalue >= 0.9.
+tapers with a spectral concentration ratio above 0.9.
 Supports fmin/fmax trimming and DC removal.
 Output in uV^2/Hz.
 
-eeg_band_power() - Extracts total or relative power in the canonical EEG
-frequency bands (delta, theta, alpha, beta, gamma).
+eeg_band_power() - Gives, per channel, the total power (uV^2), the average
+PSD height (uV^2/Hz) or the relative power in the
+canonical EEG frequency bands (delta, theta, alpha,
+beta, gamma).
 Accepts raw EEG objects or a pre-computed eeg_spectrum.
 
 All four functions accept objects of class 'eeg', 'eeg_epochs', and
@@ -53,7 +55,8 @@ Return object structure (eeg_spectrum):
 
 Core fields (all methods):
 $power         - matrix [channels x frequencies] or named list for evoked
-$amplitude     - sqrt(power)
+$amplitude     - sqrt(power) for Welch and multitaper; for eeg_fft the
+height of each wave in uV (power = amplitude^2 / 2)
 $phase         - phase angles in radians (eeg_fft only; NULL otherwise)
 $frequencies   - numeric vector of frequencies in Hz (trimmed to fmin/fmax)
 $channels      - character vector of channel names
@@ -76,7 +79,7 @@ $average       - aggregation method used: "mean" or "median"
 Multitaper-specific fields:
 $time_bandwidth - time-bandwidth product NW
 $n_tapers       - number of tapers actually used (after low_bias filtering)
-$segment_length - segment length in seconds (eeg input only)
+$segment_length - segment length in seconds actually used (eeg input only)
 $overlap        - fractional overlap between segments (eeg input only)
 $n_segments     - number of segments used (eeg input only)
 

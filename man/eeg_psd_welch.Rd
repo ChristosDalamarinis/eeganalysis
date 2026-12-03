@@ -6,41 +6,67 @@
 \usage{
 eeg_psd_welch(
   input_obj,
-  window_length = 2,
-  overlap = 0.5,
+  window_length = NULL,
+  overlap = 0,
   window = c("hann", "hamming", "blackman", "none"),
   n_fft = NULL,
-  per_epoch = FALSE,
+  per_epoch = TRUE,
   fmin = 0,
   fmax = NULL,
   remove_dc = TRUE,
   average = c("mean", "median"),
+  reject_by_annotation = TRUE,
+  channels = "eeg",
+  exclude = character(0),
   verbose = TRUE
 )
 }
 \arguments{
 \item{input_obj}{An object of class 'eeg', 'eeg_epochs', or 'eeg_evoked'.}
 
-\item{window_length}{Numeric. Segment length in seconds (default: 2.0).
-Determines frequency resolution: delta_f = 1 / window_length.
-Longer windows give finer resolution but fewer segments (more variance).
-If window_length exceeds epoch length, the whole epoch is used as one
-segment and a warning is issued.}
+\item{window_length}{Numeric or NULL. Segment length in seconds. NULL
+(default) uses segments of \code{n_fft} samples when \code{n_fft} is
+given, otherwise segments of 2048 samples; in both cases the whole
+signal (the whole epoch for 'eeg_epochs') is used when it is shorter.
+2048 samples is a sample count, so the length in seconds depends on the
+sampling rate: 8 s at 256 Hz, 4 s at 512 Hz, 2 s at 1024 Hz, 1 s at
+2048 Hz.
+The segment length sets the frequency resolution:
+delta_f = 1 / segment length in seconds. Longer segments give finer
+resolution but fewer segments (more variance). If a given window_length
+exceeds the signal length, the whole signal is used as one segment and a
+warning is issued. If \code{n_fft} is given and is shorter than
+window_length, the segments are shortened to \code{n_fft} samples and a
+message says so.}
 
 \item{overlap}{Numeric in [0, 1). Fractional overlap between consecutive
-segments (default: 0.5 = 50\%). Higher overlap smooths the PSD estimate
-but does not increase effective degrees of freedom proportionally.}
+segments (default: 0 = segments side by side, no sample used twice).
+Higher overlap smooths the PSD estimate but does not increase effective
+degrees of freedom proportionally.}
 
 \item{window}{Character. Spectral window: "hann" (default), "hamming",
 "blackman", or "none". The window is applied per-segment before FFT.}
 
-\item{n_fft}{Integer or NULL. FFT length per segment. NULL (default) uses
-the segment length. A value larger than the segment length zero-pads each
-segment, interpolating the spectrum (does not increase resolution).}
+\item{n_fft}{Integer or NULL. FFT length per segment, in samples. NULL
+(default) uses the segment length. A given n_fft works like this:
+\itemize{
+\item window_length is NULL: n_fft also sets the segment length, so
+the segments are n_fft samples long. When the signal is shorter
+than n_fft, the whole signal is one segment, zero-padded to n_fft.
+\item n_fft is larger than the segment: each segment is zero-padded
+to n_fft, which puts the dots of the spectrum closer together
+(it does not increase the true resolution).
+\item n_fft is smaller than the segment given by window_length: the
+segment is shortened to n_fft samples, because an FFT of n_fft
+points cannot hold a longer segment, and a message says so.
+}}
 
-\item{per_epoch}{Logical. Only for 'eeg_epochs'. Compute Welch PSD per epoch
-then average, rather than averaging epochs in the time domain first.
-Default: FALSE.}
+\item{per_epoch}{Logical. Only for 'eeg_epochs'. TRUE (default): the Welch
+PSD of each epoch is computed on its own and these PSDs are averaged (the
+individual PSDs are kept in \code{$epoch_power}). FALSE: the epochs are
+averaged in the time domain first, and the PSD of the averaged wave is
+computed, which keeps only what is locked in time to the epoch. See
+"Epochs: two ways" in Details.}
 
 \item{fmin}{Numeric. Lower frequency bound in Hz for the returned
 spectrum (default: 0). Must be >= 0 and less than fmax.}
@@ -59,6 +85,32 @@ robust to artefact-contaminated segments but is a slightly biased
 estimator; a bias correction factor is applied automatically so the
 result remains unbiased.}
 
+\item{reject_by_annotation}{Logical. Only used for continuous 'eeg' input.
+If TRUE (default), every sample covered by an annotation whose
+description starts with "bad" (any case, e.g. "BAD_peak" from
+\code{\link{annotate_amplitude}}) is left out. The recording is split
+into the clean stretches between those annotations, each clean stretch
+gets its own Welch estimate, and the stretches are then averaged,
+weighted by the number of samples each one used (samples at the end of a
+stretch that do not fill a whole segment step are not used). A clean
+stretch shorter than one segment is analysed as a single shorter segment
+(zero-padded to the same FFT length, so the frequencies stay the same).
+The annotation's channel column is ignored: a bad stretch is left out
+for every channel, the same rule \code{\link{fit_ica}} and
+\code{\link{epoch_eeg}} use. FALSE uses every sample. 'eeg_epochs' and
+'eeg_evoked' input are not affected (\code{\link{epoch_eeg}} already
+drops epochs that touch a bad stretch).}
+
+\item{channels}{Character or numeric. Which rows get a spectrum: channel
+types (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for
+every row), channel names, or row numbers. Names and types are not mixed
+in one call. See Details.}
+
+\item{exclude}{Character or NULL. Channels to leave out although
+\code{channels} picked them: channel names, and \code{"bads"} for the
+channels in \code{input_obj$bads}. Default: nothing is left out (a channel
+marked bad still gets a spectrum). See Details.}
+
 \item{verbose}{Logical. Print processing summary. Default: TRUE.}
 }
 \value{
@@ -67,28 +119,86 @@ in uV^2/Hz. The \code{$phase} field is NULL (not meaningful for Welch).
 }
 \description{
 Estimates the Power Spectral Density (PSD) using the Welch averaged
-periodogram method. The signal is divided into overlapping segments;
-each segment is windowed and FFT'd, and the resulting power spectra are
-averaged. This substantially reduces spectral variance compared to a
-single FFT, making it the recommended method for resting-state EEG.
+periodogram method. The signal is divided into segments (side by side by
+default); each segment is windowed and FFT'd, and the resulting power
+spectra are averaged. This substantially reduces spectral variance
+compared to a single FFT, making it the recommended method for
+resting-state EEG.
 }
 \details{
 Output is in uV^2/Hz, calibrated by the window power and sampling rate.
 
-For 'eeg_epochs' input the \code{per_epoch} flag controls whether the
-Welch PSD is computed independently for each epoch (TRUE) or on the
-trial-averaged waveform (FALSE, default).
+Epochs: two ways. For 'eeg_epochs' input the \code{per_epoch} argument
+chooses between two different questions:
+\itemize{
+\item \code{per_epoch = TRUE} (default) makes the Welch PSD of every epoch
+on its own and then averages these PSDs. Every epoch counts with its own
+size, whatever the moment at which a wave starts in it, so this is the
+total power in the epochs. It is also what other EEG software does by
+default for epochs, and the way to get band power from epochs.
+\item \code{per_epoch = FALSE} averages the epochs into one wave first and
+makes the PSD of that wave. Only what appears at the same moment in
+every epoch is left (for example a brain response locked to a
+stimulus). Waves that start at a different moment in each epoch cancel
+out, like + and -.
+}
+An example with 40 epochs of 2 s, each holding noise (SD 5 uV) and a 10 Hz
+wave that starts at a random moment in each epoch: the alpha PSD (8-12 Hz)
+is 20.50 uV^2/Hz with \code{per_epoch = TRUE} and 1.12 uV^2/Hz with
+\code{per_epoch = FALSE}, about 5 percent. At 30-100 Hz the noise cancels
+as well, and \code{per_epoch = FALSE} keeps about 2 percent, close to
+1 / 40 epochs. If the wave starts at the same moment in every epoch, both
+ways give about the same (20.9 and 20.8 uV^2/Hz).
+
+Use \code{per_epoch = FALSE} only when the part that is locked in time is
+what you want: for epochs of resting data, or of any activity that is not
+locked in time to the epoch, it gives a result close to the noise floor,
+and nothing warns you.
+
+For continuous 'eeg' input, stretches marked with a "bad" annotation are
+left out by default (see \code{reject_by_annotation}).
+
+Which channels get a spectrum. By default only the channels of type "eeg"
+(\code{input_obj$channel_types}, see \code{\link{set_channel_types}}): the
+eye, heart, muscle, misc and status rows are left out, because they are not
+brain signals and would mix into every table or average made from the
+result. Channels marked bad stay in by default, so that they can still be
+looked at. \code{channels = "all"} gives every row. \code{channels} also
+takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
+row numbers, with the same rules as the \code{channels} of
+\code{\link{eeg_bandpass}}; names and row numbers come out in the order
+you write them (\code{c("Cz", "C3")} gives Cz, then C3), types and
+\code{"all"} in the order of the data table. \code{exclude} leaves channels
+out although \code{channels} picked
+them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
+channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
+marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The
+default gives 3 rows (C3, Cz, C4), \code{exclude = "bads"} gives 2 (C3, Cz)
+and \code{channels = "all"} gives all 7. An object without stored channel
+types (built by hand) counts every channel as "eeg" except one named
+"Status". With \code{verbose = TRUE} a message names the channels that were
+left out.
 }
 \examples{
 \dontrun{
-  # Default: 2 s windows, 50\% overlap, Hann window
+  # Default: 2048-sample segments, no overlap, Hann window, bad
+  # annotations left out
   psd <- eeg_psd_welch(eeg)
 
-  # Finer resolution with 4 s windows
-  psd <- eeg_psd_welch(eeg, window_length = 4, overlap = 0.75)
+  # 2 s segments with 50\% overlap
+  psd <- eeg_psd_welch(eeg, window_length = 2, overlap = 0.5)
 
-  # Per-epoch PSD (induced oscillations)
-  psd <- eeg_psd_welch(epochs, per_epoch = TRUE)
+  # 512-sample segments (1 s at 512 Hz), set through n_fft
+  psd <- eeg_psd_welch(eeg, n_fft = 512)
+
+  # Use every sample, even inside "bad" annotations
+  psd <- eeg_psd_welch(eeg, reject_by_annotation = FALSE)
+
+  # Epochs: the PSD of each epoch, then the average (the default)
+  psd <- eeg_psd_welch(epochs)
+
+  # Epochs: the PSD of the averaged wave, only what is locked in time
+  psd_locked <- eeg_psd_welch(epochs, per_epoch = FALSE)
 }
 
 }

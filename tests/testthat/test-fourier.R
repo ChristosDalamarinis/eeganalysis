@@ -1,12 +1,12 @@
 # ============================================================================
-#                       Test File for fft.R
+#                   Test File for fourier.R
 # ============================================================================
 #
-# Comprehensive tests for the Fourier / Spectral Analysis module (R/fft.R).
+# Comprehensive tests for the Fourier / Spectral Analysis module (R/fourier.R).
 #
 # Functions tested:
 #   .make_window()      - Internal spectral window generator
-#   .compute_dpss()     - Internal DPSS taper computation
+#   .mtaper_windows()   - Internal DPSS taper and weight computation
 #   eeg_fft()           - Raw FFT amplitude / power / phase spectra
 #   eeg_psd_welch()     - Welch averaged periodogram PSD
 #   eeg_multitaper()    - Multitaper PSD (DPSS / Slepian)
@@ -14,7 +14,7 @@
 #
 # Test suite structure:
 #   Suite 1:  .make_window()           — shape, range, normalisation
-#   Suite 2:  .compute_dpss()          — dimensions, orthogonality, concentration
+#   Suite 2:  .mtaper_windows()        — dimensions, energy, orthogonality, weights
 #   Suite 3:  eeg_fft() validation     — input class errors, bad arguments
 #   Suite 4:  eeg_fft() structure      — return class, field names, dimensions
 #   Suite 5:  eeg_fft() accuracy       — sine wave peak recovery
@@ -37,7 +37,6 @@
 # Author: Christos Dalamarinis
 # Date: 2026
 # ============================================================================
-skip("fourier.R is under further development, therefore this test is being skipped for now")
 library(testthat)
 library(eeganalysis)
 
@@ -219,16 +218,22 @@ test_that(".make_window('none') returns all ones", {
 })
 
 # ----------------------------------------------------------------------------
-# Test 1.3: Hann window has correct endpoints and peak
+# Test 1.3: Hann window is periodic: zero start, unit peak, last = second
 # ----------------------------------------------------------------------------
-# WHAT THIS TESTS: The standard Hann window equals 0 at both endpoints (n=1
-# and n=N) and 1.0 at its centre. This confirms the cosine formula is correct.
-test_that(".make_window('hann') has zero endpoints and unit peak", {
+# WHAT THIS TESTS: The Hann window used for spectra is periodic: it is the
+# symmetric window of n + 1 points with its last point dropped. So it is 0 at
+# the first sample and 1.0 at the centre (sample n / 2 + 1), the last sample is
+# NOT 0 (it equals the second one), and samples 2 to n are symmetric about the
+# centre.
+test_that(".make_window('hann') is periodic: zero start, unit peak, last = second", {
   n <- 128L
   w <- eeganalysis:::.make_window(n, "hann")
   expect_equal(w[1L],  0.0, tolerance = 1e-10)
-  expect_equal(w[n],   0.0, tolerance = 1e-10)
+  expect_equal(w[n],   w[2L], tolerance = 1e-12)
+  expect_gt(w[n], 0)
   expect_equal(max(w), 1.0, tolerance = 1e-10)
+  expect_equal(which.max(w), n / 2L + 1L)
+  expect_equal(w[2:n], rev(w[2:n]), tolerance = 1e-12)
 })
 
 # ----------------------------------------------------------------------------
@@ -248,42 +253,49 @@ test_that(".make_window() values are in [0, 1] for tapering windows", {
 
 
 # ============================================================================
-# TEST SUITE 2: .compute_dpss()  — DPSS taper computation
+# TEST SUITE 2: .mtaper_windows()  — DPSS tapers and their weights
 # ============================================================================
 
 # ----------------------------------------------------------------------------
 # Test 2.1: Output dimensions are [n x k]
 # ----------------------------------------------------------------------------
-# WHAT THIS TESTS: .compute_dpss() must return a matrix with exactly n rows
-# and k columns, one column per taper.
-test_that(".compute_dpss() returns matrix with correct dimensions", {
-  tapers <- eeganalysis:::.compute_dpss(n = 256L, nw = 4, k = 7L)
-  expect_true(is.matrix(tapers))
-  expect_equal(dim(tapers), c(256L, 7L))
+# WHAT THIS TESTS: .mtaper_windows() returns a list. Its tapers must be a
+# matrix with exactly n rows and k columns, one column per taper, and it must
+# have one weight per taper, each between 0 and 1.
+test_that(".mtaper_windows() returns matrix with correct dimensions", {
+  mw <- eeganalysis:::.mtaper_windows(256L, 4, 7L, low_bias = FALSE)
+  expect_true(is.matrix(mw$tapers))
+  expect_equal(dim(mw$tapers), c(256L, 7L))
+  expect_length(mw$weights, 7L)
+  expect_true(all(mw$weights >= 0 & mw$weights <= 1))
 })
 
 # ----------------------------------------------------------------------------
 # Test 2.2: Each taper has unit energy (L2 norm = 1)
 # ----------------------------------------------------------------------------
-# WHAT THIS TESTS: DPSS tapers should be normalised so that sum(taper^2) = 1.
-# This is required by the PSD normalisation in .mtaper_psd().
-test_that(".compute_dpss() tapers have unit energy", {
-  tapers <- eeganalysis:::.compute_dpss(256L, 4, 7L)
-  energies <- apply(tapers, 2L, function(v) sum(v^2))
-  expect_true(all(abs(energies - 1.0) < 1e-10))
+# WHAT THIS TESTS: DPSS tapers have an energy of about 1: sum(taper^2) is
+# within 0.01 of 1. The tapers are periodic (a symmetric taper of n + 1 points
+# with its last point dropped), so the energy is a little below 1 (0.9958 for
+# the seventh taper of 256 samples), not exactly 1.
+test_that(".mtaper_windows() tapers have (nearly) unit energy", {
+  mw <- eeganalysis:::.mtaper_windows(256L, 4, 7L, low_bias = FALSE)
+  energies <- apply(mw$tapers, 2L, function(v) sum(v^2))
+  expect_true(all(abs(energies - 1.0) < 1e-2))
 })
 
 # ----------------------------------------------------------------------------
 # Test 2.3: Tapers are mutually orthogonal
 # ----------------------------------------------------------------------------
-# WHAT THIS TESTS: A key property of DPSS is that tapers are orthogonal:
+# WHAT THIS TESTS: A key property of DPSS is that tapers are orthogonal. The
+# tapers used here are periodic, so only nearly so: for the first four tapers
+# of 256 samples every product is below 1e-5, that is
 # sum(taper_i * taper_j) ≈ 0 for i != j. This reduces spectral leakage.
-test_that(".compute_dpss() tapers are mutually orthogonal", {
-  tapers <- eeganalysis:::.compute_dpss(256L, 4, 4L)
+test_that(".mtaper_windows() tapers are mutually (nearly) orthogonal", {
+  tapers <- eeganalysis:::.mtaper_windows(256L, 4, 4L, low_bias = FALSE)$tapers
   for (i in 1:3) {
     for (j in (i + 1):4) {
       dot <- abs(sum(tapers[, i] * tapers[, j]))
-      expect_true(dot < 1e-8,
+      expect_true(dot < 1e-5,
                 info = paste("tapers", i, "and", j, "are not orthogonal"))
     }
   }
@@ -294,8 +306,8 @@ test_that(".compute_dpss() tapers are mutually orthogonal", {
 # ----------------------------------------------------------------------------
 # WHAT THIS TESTS: Edge case — requesting k = 1 taper. Must return a matrix
 # (not a vector) with [n x 1] dimensions, ensuring consistent downstream use.
-test_that(".compute_dpss() with k=1 returns a 2-D matrix", {
-  tapers <- eeganalysis:::.compute_dpss(128L, 2, 1L)
+test_that(".mtaper_windows() with k=1 returns a 2-D matrix", {
+  tapers <- eeganalysis:::.mtaper_windows(128L, 2, 1L, low_bias = FALSE)$tapers
   expect_true(is.matrix(tapers))
   expect_equal(dim(tapers), c(128L, 1L))
 })
@@ -490,14 +502,22 @@ test_that("eeg_fft() zero-padded spectrum still peaks at correct frequency", {
 })
 
 # ----------------------------------------------------------------------------
-# Test 5.4: amplitude^2 == power throughout
+# Test 5.4: power == amplitude^2 / 2, except at 0 Hz and at Nyquist
 # ----------------------------------------------------------------------------
-# WHAT THIS TESTS: The power field must equal amplitude squared at every
-# frequency bin (by definition). Any mismatch reveals a normalisation bug.
-test_that("eeg_fft() power equals amplitude^2 at all bins", {
-  eeg  <- make_mock_eeg()
-  spec <- eeg_fft(eeg, verbose = FALSE)
-  expect_equal(spec$power, spec$amplitude^2, tolerance = 1e-12)
+# WHAT THIS TESTS: The power of a wave is its amplitude squared over 2 (a sine
+# of amplitude A has power A^2 / 2). So power must equal amplitude^2 / 2 at
+# every bin but the first (0 Hz) and, for an even length, the last (Nyquist).
+# Those two bins have no mirror image, so nothing is doubled there and their
+# power is amplitude^2. Any mismatch reveals a normalisation bug.
+test_that("eeg_fft() power equals amplitude^2 / 2, except at 0 Hz and Nyquist", {
+  eeg   <- make_mock_eeg()                  # 2048 samples: an even length
+  spec  <- eeg_fft(eeg, remove_dc = FALSE, verbose = FALSE)
+  nf    <- ncol(spec$power)
+  inner <- 2:(nf - 1L)
+  expect_equal(spec$power[, inner], spec$amplitude[, inner]^2 / 2,
+               tolerance = 1e-12)
+  expect_equal(spec$power[, 1L], spec$amplitude[, 1L]^2, tolerance = 1e-12)
+  expect_equal(spec$power[, nf], spec$amplitude[, nf]^2, tolerance = 1e-12)
 })
 
 
@@ -776,11 +796,11 @@ test_that("eeg_psd_welch() more segments give lower PSD variance", {
 # ----------------------------------------------------------------------------
 # Test 11.1: eeg_psd_welch() on eeg_epochs returns eeg_spectrum
 # ----------------------------------------------------------------------------
+# The epochs have 256 samples, fewer than the default segment (2048 samples).
+# The function then uses the whole epoch as one segment, without a warning.
 test_that("eeg_psd_welch() on eeg_epochs returns 'eeg_spectrum'", {
   ep   <- make_mock_epochs()
-  expect_warning(
-    spec <- eeg_psd_welch(ep, verbose = FALSE),
-    regexp = "exceeds signal length")
+  expect_no_warning(spec <- eeg_psd_welch(ep, verbose = FALSE))
   expect_s3_class(spec, "eeg_spectrum")
   expect_equal(spec$input_class, "eeg_epochs")
 })

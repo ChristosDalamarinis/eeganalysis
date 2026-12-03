@@ -3,22 +3,29 @@
 # ============================================================================
 #
 # time_frequency.R will say WHEN each frequency appears in a signal. So far it
-# holds one internal helper, .morlet_wavelets(), which makes the wavelets: a
-# wave of one frequency multiplied by a bell curve, so that it fades in and out.
+# holds two internal helpers: .morlet_wavelets(), which makes the wavelets (a
+# wave of one frequency multiplied by a bell curve, so that it fades in and
+# out), and .convolve_wavelets(), which slides them along the signal.
 #
 # Functions tested:
 #   1. .morlet_wavelets()
+#   2. .convolve_wavelets()
 #
-# Test suites:
+# Test suites for .morlet_wavelets():
 #   1. Input checks
 #   2. Shape: one wavelet per frequency, and its length
 #   3. Known answers: what every wavelet must look like
 #   4. zero_mean
 #   5. The number of cycles
 #   6. Reference numbers
+# Test suites for .convolve_wavelets():
+#   7. Input checks
+#   8. The result that comes back
+#   9. Known answers
+#  10. Reference numbers
 #
-# The reference numbers in suite 6 (and the lengths in suite 2) were measured
-# with the reference implementation in Python, so no test needs Python.
+# The reference numbers in suites 6 and 10 (and the lengths in suite 2) were
+# measured with the reference implementation in Python, so no test needs Python.
 #
 # Author: Christos Dalamarinis
 # Date: Dec 2026
@@ -252,4 +259,214 @@ test_that("reference: two frequencies with their own numbers of cycles", {
   expect_reference(ws[[2]], 153, at = c(77, 81),
                    re = c(0.27153918998183674, 0.068449326866363597),
                    im = c(0, 0.25333647387780794))
+})
+
+# ============================================================================
+# .convolve_wavelets()
+# ============================================================================
+
+convolve <- eeganalysis:::.convolve_wavelets
+
+# A made-up recording of 2 channels, 3 s at 200 Hz.
+t600 <- (0:599) / 200
+sig2 <- rbind(
+  A = 3 * sin(2 * pi * 7 * t600) + cos(2 * pi * 23 * t600 + 1),
+  B = 5 * cos(2 * pi * 5 * t600) + 2 * t600)
+ws3  <- morlet(200, c(5, 7, 23), n_cycles = 5)
+
+# ============================================================================
+# 7. Input checks
+# ============================================================================
+
+test_that("data that is not a numeric matrix is refused", {
+  expect_error(convolve(matrix("a", 2, 600), ws3), "'data'")
+  expect_error(convolve(array(0, c(2, 600, 3)), ws3), "'data'")
+  expect_error(convolve(numeric(0), ws3), "'data'")
+  expect_error(convolve(as.data.frame(sig2), ws3), "'data'")
+})
+
+test_that("missing or infinite values are refused", {
+  for (bad in c(NA, NaN, Inf, -Inf)) {
+    x <- sig2
+    x[2, 300] <- bad
+    expect_error(convolve(x, ws3), "NA, NaN or Inf")
+  }
+})
+
+test_that("wavelets that are not a list of wavelets are refused", {
+  for (bad in list(ws3[[1]], list(), list("a"), list(ws3[[1]], complex(0)))) {
+    expect_error(convolve(sig2, bad), "'wavelets'")
+  }
+})
+
+test_that("decim must be a whole number of 1 or more", {
+  for (bad in list(0, -1, 1.5, NA_real_, Inf, "2", c(1, 2))) {
+    expect_error(convolve(sig2, ws3, decim = bad), "'decim'")
+  }
+})
+
+test_that("a wavelet longer than the signal is refused, wherever it stands", {
+  # at 256 Hz the 4 Hz wavelet has 713 samples, the 30 Hz wavelet 95
+  x <- sin(2 * pi * 10 * (0:255) / 256)
+  expect_error(convolve(x, morlet(256, c(4, 30))), "longer than the signal")
+  expect_error(convolve(x, morlet(256, c(30, 4))), "longer than the signal")
+})
+
+test_that("a wavelet exactly as long as the signal is allowed", {
+  w <- morlet(256, 10)                                   # 285 samples
+  expect_identical(dim(convolve(numeric(285) + 1, w)), c(1L, 1L, 285L))
+  expect_error(convolve(numeric(284) + 1, w), "longer than the signal")
+})
+
+# ============================================================================
+# 8. The result that comes back
+# ============================================================================
+
+test_that("the result is channels x wavelets x time points, and complex", {
+  r <- convolve(sig2, ws3)
+  expect_identical(dim(r), c(2L, 3L, 600L))
+  expect_true(is.complex(r))
+  expect_identical(dimnames(r)[[1]], c("A", "B"))
+})
+
+test_that("a vector is taken as one channel", {
+  r <- convolve(sig2[1, ], ws3)
+  expect_identical(dim(r), c(1L, 3L, 600L))
+  expect_lt(gap(r[1, , ], convolve(sig2, ws3)[1, , ]), 1e-10)
+})
+
+test_that("each channel and each wavelet is worked out on its own", {
+  r <- convolve(sig2, ws3)
+  for (ch in 1:2) {
+    for (k in 1:3) {
+      alone <- convolve(sig2[ch, ], ws3[k])
+      expect_lt(gap(r[ch, k, ], alone[1, 1, ]), 1e-10)
+    }
+  }
+})
+
+test_that("decim keeps time points 1, 1 + decim, 1 + 2 * decim, ...", {
+  full <- convolve(sig2, ws3)
+  for (d in c(2, 3, 7, 1000)) {
+    r    <- convolve(sig2, ws3, decim = d)
+    kept <- seq(1, 600, by = d)
+    expect_identical(dim(r), c(2L, 3L, length(kept)))
+    expect_identical(unname(r), unname(full[, , kept, drop = FALSE]))
+  }
+})
+
+# ============================================================================
+# 9. Known answers
+# ============================================================================
+
+test_that("a single spike gives back the wavelet, sitting at the spike", {
+  w <- morlet(200, 10)[[1]]
+  half <- (length(w) - 1) / 2
+  x <- numeric(600)
+  x[300] <- 1
+  r <- convolve(x, list(w))[1, 1, ]
+  expect_lt(gap(r[300 + (-half:half)], w), 1e-12)
+  expect_lt(max(Mod(r[-(300 + (-half:half))])), 1e-12)   # nothing elsewhere
+})
+
+test_that("a spike at either end gives half of the wavelet, and nothing else", {
+  w <- morlet(200, 10)[[1]]
+  half <- (length(w) - 1) / 2
+  first <- numeric(600)
+  first[1] <- 1
+  r <- convolve(first, list(w))[1, 1, ]
+  expect_lt(gap(r[1:(half + 1)], w[(half + 1):length(w)]), 1e-12)
+  expect_lt(max(Mod(r[(half + 2):600])), 1e-12)
+  last <- numeric(600)
+  last[600] <- 1
+  r <- convolve(last, list(w))[1, 1, ]
+  expect_lt(gap(r[(600 - half):600], w[1:(half + 1)]), 1e-12)
+  expect_lt(max(Mod(r[1:(599 - half)])), 1e-12)
+})
+
+test_that("a wave at the wavelet's frequency keeps its phase and its size", {
+  tt <- (0:3999) / 1000
+  x  <- 4 * cos(2 * pi * 10 * tt + 0.7)
+  r  <- convolve(x, morlet(1000, 10))[1, 1, ]
+  mid <- 1001:3000                                       # away from the ends
+  # the angle of the result is the angle of the wave at that moment
+  expect_lt(max(abs(Arg(r[mid] * exp(-1i * (2 * pi * 10 * tt[mid] + 0.7))))),
+            1e-5)
+  # the size stays the same, and doubles when the wave is doubled
+  expect_lt(diff(range(Mod(r[mid]))) / mean(Mod(r[mid])), 1e-5)
+  r2 <- convolve(2 * x, morlet(1000, 10))[1, 1, ]
+  expect_lt(max(abs(Mod(r2[mid]) / Mod(r[mid]) - 2)), 1e-10)
+})
+
+test_that("the result says WHEN: 10 Hz first, then 20 Hz", {
+  t2 <- (0:511) / 256                                    # 2 s
+  x  <- c(sin(2 * pi * 10 * t2), sin(2 * pi * 20 * t2))
+  power <- Mod(convolve(x, morlet(256, c(10, 20))))^2
+  at_1s <- power[1, , 257]
+  at_3s <- power[1, , 769]
+  expect_gt(at_1s[1], 1000 * at_1s[2])                   # 10 Hz, not 20 Hz
+  expect_gt(at_3s[2], 1000 * at_3s[1])                   # 20 Hz, not 10 Hz
+})
+
+test_that("adding two signals adds their results", {
+  both <- convolve(sig2[1, ] + sig2[2, ], ws3)[1, , ]
+  sep  <- convolve(sig2, ws3)
+  expect_lt(gap(both, sep[1, , ] + sep[2, , ]), 1e-10)
+})
+
+# ============================================================================
+# 10. Reference numbers
+# ============================================================================
+# The 2-channel recording "sig2" with 5, 7 and 23 Hz wavelets of 5 cycles, at
+# the first sample, sample 40, sample 301 and the last sample.
+
+reference_re <- list(
+  A = rbind(
+    c(6.3271726961196322, 4.085650933070915, -9.6497720913172685e-07,
+      -6.5726281885481583),
+    c(0.53930472567580612, 13.609768903840843, -5.4352629301016955e-08,
+      -2.6901993883279887),
+    c(0.24309645842383543, -2.1425692587940977, -1.8922132691830451,
+      2.4725601928137997)),
+  B = rbind(
+    c(19.160465109248086, 32.997604812940921, -37.556265429797207,
+      19.429209646589459),
+    c(6.2239542421034342, 12.657588658146331, -11.440913739387488,
+      8.1937101035944941),
+    c(1.0043479863181319, 0.0081030763774998064, -0.0082129020953300262,
+      2.3427536865738823)))
+reference_im <- list(
+  A = rbind(
+    c(-1.4911121242607275, 2.9377086437971656, 3.0496202201107816,
+      -0.45599292705590128),
+    c(-9.4633111129967418, 12.150901612304924, 19.044500950876564,
+      -9.5626050398491422),
+    c(1.3984483498580516, -2.7394042172442137, -2.9221604091182134,
+      0.15669115278429757)),
+  B = rbind(
+    c(-1.5014289241739751, -5.9127093139266425, -8.2788891798675956e-05,
+      6.0421964178119989),
+    c(-11.099032506723207, -1.8953063745004501, -5.0067736353298642e-05,
+      16.391485802982746),
+    c(-2.9986410244918451, -0.0013054273954990962, -8.3801163736766282e-06,
+      6.3163009551684262)))
+
+test_that("reference: two channels, three frequencies, ends included", {
+  r  <- convolve(sig2, ws3)
+  at <- c(1, 40, 301, 600)
+  for (ch in c("A", "B")) {
+    expect_lt(max(abs(Re(r[ch, , at]) - reference_re[[ch]])), 1e-10)
+    expect_lt(max(abs(Im(r[ch, , at]) - reference_im[[ch]])), 1e-10)
+  }
+})
+
+test_that("reference: the same with every 7th time point kept", {
+  r <- convolve(sig2, ws3, decim = 7)
+  expect_identical(dim(r), c(2L, 3L, 86L))
+  expect_lt(gap(r["B", 2, c(1, 10, 86)],
+                complex(real = c(6.2239542421034342, -10.156090325530846,
+                                 18.576731401493948),
+                        imaginary = c(-11.099032506723207, -5.2817413023626081,
+                                      5.3140390923657659))),
+            1e-10)
 })

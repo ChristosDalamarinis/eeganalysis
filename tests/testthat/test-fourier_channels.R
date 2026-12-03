@@ -398,6 +398,63 @@ test_that("the cut object keeps names, types and data together, in the order wri
   expect_equal(unname(cut$data[2, ]), unname(ch_signal()["C3", ]))
 })
 
+# Every row named, in another order than the data: no row is left out, but the
+# rows still have to be put in the order written. (A shortcut for "no row is
+# left out" used to give the data back untouched in this case.)
+test_that("every row named in another order comes out in that order", {
+  backwards <- rev(NAMES_CH)
+  one_swap  <- c(1, 2, 3, 4, 5, 7, 6)       # only the last two change places
+  for (fn in names(FUN_CH)) for (inp in names(INPUT_CH)) {
+    expect_rows(FUN_CH[[fn]](INPUT_CH[[inp]](), channels = backwards), backwards)
+    expect_rows(FUN_CH[[fn]](INPUT_CH[[inp]](), channels = 7:1), backwards)
+    expect_rows(FUN_CH[[fn]](INPUT_CH[[inp]](), channels = one_swap),
+                NAMES_CH[one_swap])
+  }
+})
+
+test_that("every row named in another order keeps its own numbers", {
+  ord <- rev(NAMES_CH)
+  for (fn in c("eeg_fft", "eeg_psd_welch", "eeg_multitaper")) {
+    for (inp in c("eeg", "eeg_epochs")) {
+      x <- INPUT_CH[[inp]]()
+      a <- FUN_CH[[fn]](x, channels = "all")
+      d <- FUN_CH[[fn]](x, channels = ord)
+      expect_equal(d$power, a$power[ord, ], tolerance = 1e-14)
+    }
+    x <- ch_evoked()
+    a <- FUN_CH[[fn]](x, channels = "all")
+    d <- FUN_CH[[fn]](x, channels = ord)
+    for (cond in c("A", "B")) {
+      expect_equal(d$power[[cond]], a$power[[cond]][ord, ], tolerance = 1e-14)
+    }
+  }
+  b <- eeg_band_power(ch_eeg(), channels = "all", verbose = FALSE)
+  e <- eeg_band_power(ch_eeg(), channels = ord, verbose = FALSE)
+  expect_identical(e$channel, ord)
+  expect_equal(e$delta, b$delta[match(ord, b$channel)], tolerance = 1e-14)
+})
+
+test_that("a recording that holds only the channels asked for follows the order too", {
+  x <- pick_channels(ch_eeg(), c("C3", "Cz", "C4"))          # 3 rows
+  expect_identical(rows_of(eeg_fft(x, channels = c("C4", "Cz", "C3"),
+                                   verbose = FALSE)),
+                   c("C4", "Cz", "C3"))
+  expect_identical(rows_of(eeg_fft(x, channels = c(3, 2, 1), verbose = FALSE)),
+                   c("C4", "Cz", "C3"))
+  expect_identical(rows_of(eeg_fft(x, channels = c("Cz", "C3", "C4"),
+                                   verbose = FALSE)),
+                   c("Cz", "C3", "C4"))
+})
+
+test_that("naming every row in another order moves data, names and types together", {
+  x   <- ch_eeg()
+  cut <- eeganalysis:::.select_spectrum_channels(
+    x, rev(NAMES_CH), character(0), "eeg_fft", FALSE)
+  expect_identical(cut$channels, rev(NAMES_CH))
+  expect_identical(unname(cut$channel_types), rev(unname(x$channel_types)))
+  expect_equal(unname(cut$data), unname(x$data[7:1, ]))
+})
+
 test_that("a type works on epochs and evoked input too", {
   expect_identical(rows_of(eeg_fft(ch_epochs(), channels = "eog", verbose = FALSE)),
                    "VEOG")
@@ -586,6 +643,20 @@ test_that("no message with verbose = FALSE, or when every row is used", {
   expect_no_message(eeg_fft(ch_eeg(), verbose = FALSE))
   expect_no_message(capture.output(eeg_fft(ch_eeg(), channels = "all",
                                            verbose = TRUE)))
+})
+
+test_that("no message about channels when every row is used in another order", {
+  expect_no_message(eeganalysis:::.select_spectrum_channels(
+    ch_eeg(), rev(NAMES_CH), character(0), "eeg_fft", TRUE))
+  # through a function: whatever else it says, nothing about channels
+  msgs <- character(0)
+  withCallingHandlers(
+    capture.output(eeg_fft(ch_eeg(), channels = rev(NAMES_CH), verbose = TRUE)),
+    message = function(m) {
+      msgs <<- c(msgs, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    })
+  expect_false(any(grepl("channels used", msgs, fixed = TRUE)))
 })
 
 test_that("eeg_band_power() gives the message once, from the function that makes the spectrum", {

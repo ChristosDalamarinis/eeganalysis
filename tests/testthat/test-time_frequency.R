@@ -2,14 +2,16 @@
 #                      Test File for time_frequency.R
 # ============================================================================
 #
-# time_frequency.R will say WHEN each frequency appears in a signal. So far it
-# holds two internal helpers: .morlet_wavelets(), which makes the wavelets (a
-# wave of one frequency multiplied by a bell curve, so that it fades in and
-# out), and .convolve_wavelets(), which slides them along the signal.
+# time_frequency.R says WHEN each frequency appears in a signal. The user calls
+# eeg_tfr(). It rests on two internal helpers: .morlet_wavelets(), which makes
+# the wavelets (a wave of one frequency multiplied by a bell curve, so that it
+# fades in and out), and .convolve_wavelets(), which slides them along the
+# signal.
 #
 # Functions tested:
 #   1. .morlet_wavelets()
 #   2. .convolve_wavelets()
+#   3. eeg_tfr() and print.eeg_tfr()
 #
 # Test suites for .morlet_wavelets():
 #   1. Input checks
@@ -23,8 +25,15 @@
 #   8. The result that comes back
 #   9. Known answers
 #  10. Reference numbers
+# Test suites for eeg_tfr():
+#  11. Input checks
+#  12. The result
+#  13. Which channels
+#  14. Bad stretches and missing values
+#  15. What is printed
+#  16. Reference numbers
 #
-# The reference numbers in suites 6 and 10 (and the lengths in suite 2) were
+# The reference numbers in suites 6, 10 and 16 (and the lengths in suite 2) were
 # measured with the reference implementation in Python, so no test needs Python.
 #
 # Author: Christos Dalamarinis
@@ -469,4 +478,330 @@ test_that("reference: the same with every 7th time point kept", {
                         imaginary = c(-11.099032506723207, -5.2817413023626081,
                                       5.3140390923657659))),
             1e-10)
+})
+
+# ============================================================================
+# eeg_tfr()
+# ============================================================================
+
+# The same made-up recording as an 'eeg' object, with an eye channel added.
+make_tfr_eeg <- function(bads = NULL) {
+  new_eeg(rbind(sig2, 7 * sin(2 * pi * 11 * t600)),
+          c("A", "B", "EOG1"), 200,
+          channel_types = c("eeg", "eeg", "eog"), bads = bads)
+}
+
+# eeg_tfr() without its printout.
+tfr <- function(...) eeg_tfr(..., verbose = FALSE)
+
+# Marks samples first..last (counted from 1) of a recording as a stretch.
+mark <- function(eeg, first, last, description = "BAD_x") {
+  eeg$annotations <- data.frame(onset = (first - 1) / eeg$sampling_rate,
+                                duration = (last - first + 1) /
+                                  eeg$sampling_rate,
+                                description = description,
+                                channel = NA_character_)
+  eeg
+}
+
+# Which time points of a frequency must be missing: those whose wavelet
+# reaches a sample between first and last.
+touched <- function(freq, first, last, n = 600, sfreq = 200, n_cycles = 7) {
+  half <- (length(morlet(sfreq, freq, n_cycles)[[1]]) - 1) / 2
+  vapply(seq_len(n), function(i) i + half >= first && i - half <= last,
+         logical(1))
+}
+
+# ============================================================================
+# 11. Input checks
+# ============================================================================
+
+test_that("only continuous data is taken", {
+  eeg <- make_tfr_eeg()
+  for (bad in list(eeg$data, list(), structure(list(), class = "eeg_epochs"),
+                   structure(list(), class = "eeg_evoked"))) {
+    expect_error(eeg_tfr(bad, freqs = 10), "continuous data")
+  }
+})
+
+test_that("the frequencies must be given, and be usable", {
+  eeg <- make_tfr_eeg()
+  expect_error(eeg_tfr(eeg), "Give the frequencies")
+  for (bad in list(0, -3, "10", NA_real_, numeric(0))) {
+    expect_error(tfr(eeg, freqs = bad), "frequencies")
+  }
+})
+
+test_that("no frequency may go above half the sampling rate", {
+  eeg <- make_tfr_eeg()
+  expect_error(tfr(eeg, freqs = c(10, 100.5)), "half the sampling rate")
+  expect_s3_class(tfr(eeg, freqs = 100), "eeg_tfr")    # exactly half is fine
+})
+
+test_that("wrong settings are refused", {
+  eeg <- make_tfr_eeg()
+  for (bad in list(0, 1.5, "2", c(1, 2), NA_real_)) {
+    expect_error(tfr(eeg, freqs = 10, decim = bad), "'decim'")
+  }
+  for (bad in list(NA, 1, c(TRUE, FALSE))) {
+    expect_error(tfr(eeg, freqs = 10, reject_by_annotation = bad),
+                 "reject_by_annotation")
+  }
+  expect_error(tfr(eeg, freqs = 10, n_cycles = c(3, 5)), "'n_cycles'")
+})
+
+test_that("a wavelet longer than the recording is refused", {
+  # at 200 Hz the 1 Hz wavelet is far longer than 600 samples
+  expect_error(tfr(make_tfr_eeg(), freqs = c(10, 1)),
+               "longer than the signal")
+})
+
+# ============================================================================
+# 12. The result
+# ============================================================================
+
+test_that("the result holds power, channels x frequencies x time points", {
+  r <- tfr(make_tfr_eeg(), freqs = c(23, 5, 7))
+  expect_s3_class(r, "eeg_tfr")
+  expect_identical(dim(r$power), c(2L, 3L, 600L))
+  expect_identical(rownames(r$power), c("A", "B"))
+  expect_identical(r$channels, c("A", "B"))
+  expect_identical(r$frequencies, c(23, 5, 7))              # the order given
+  expect_identical(r$times, t600)
+  expect_identical(r$n_cycles, c(7, 7, 7))
+  expect_identical(r$sampling_rate, 200)
+  expect_identical(r$decim, 1)
+  expect_identical(r$method, "morlet")
+  expect_identical(r$input_class, "eeg")
+})
+
+test_that("the power is the squared size of the convolution", {
+  r    <- tfr(make_tfr_eeg(), freqs = c(5, 7, 23), n_cycles = 5)
+  want <- Mod(convolve(sig2, ws3))^2
+  expect_lt(max(abs(unname(r$power) - unname(want))), 1e-9)
+})
+
+test_that("one frequency still gives three dimensions", {
+  expect_identical(dim(tfr(make_tfr_eeg(), freqs = 10)$power),
+                   c(2L, 1L, 600L))
+})
+
+test_that("n_cycles can differ from frequency to frequency", {
+  eeg  <- make_tfr_eeg()
+  both <- tfr(eeg, freqs = c(10, 20), n_cycles = c(3, 9))
+  expect_identical(both$n_cycles, c(3, 9))
+  a <- tfr(eeg, freqs = 10, n_cycles = 3)
+  b <- tfr(eeg, freqs = 20, n_cycles = 9)
+  expect_lt(max(abs(both$power[, 1, ] - a$power[, 1, ])), 1e-9)
+  expect_lt(max(abs(both$power[, 2, ] - b$power[, 1, ])), 1e-9)
+})
+
+test_that("decim keeps every decim-th value and its time", {
+  eeg       <- make_tfr_eeg()
+  eeg$times <- eeg$times + 12.5              # a recording that starts later
+  full <- tfr(eeg, freqs = c(5, 23))
+  r    <- tfr(eeg, freqs = c(5, 23), decim = 7)
+  kept <- seq(1, 600, by = 7)
+  expect_identical(r$decim, 7)
+  expect_identical(r$times, eeg$times[kept])
+  expect_identical(r$power, full$power[, , kept])
+})
+
+test_that("doubling the signal gives four times the power", {
+  eeg  <- make_tfr_eeg()
+  once <- tfr(eeg, freqs = c(5, 7))
+  eeg$data <- 2 * eeg$data
+  twice <- tfr(eeg, freqs = c(5, 7))
+  expect_lt(max(abs(twice$power - 4 * once$power)) / max(once$power), 1e-12)
+})
+
+test_that("the power says WHEN: 10 Hz first, then 20 Hz", {
+  t2  <- (0:511) / 256
+  eeg <- new_eeg(matrix(c(sin(2 * pi * 10 * t2), sin(2 * pi * 20 * t2)), 1),
+                 "Cz", 256)
+  r <- tfr(eeg, freqs = c(10, 20))
+  expect_gt(r$power["Cz", 1, 257], 1000 * r$power["Cz", 2, 257])    # at 1 s
+  expect_gt(r$power["Cz", 2, 769], 1000 * r$power["Cz", 1, 769])    # at 3 s
+})
+
+# ============================================================================
+# 13. Which channels
+# ============================================================================
+
+test_that("only the EEG channels are used unless asked otherwise", {
+  eeg <- make_tfr_eeg(bads = "B")
+  expect_message(capture.output(eeg_tfr(eeg, freqs = 10)), "Left out: EOG1")
+  expect_identical(tfr(eeg, freqs = 10)$channels, c("A", "B"))     # bad stays
+  expect_identical(tfr(eeg, freqs = 10, channels = "all")$channels,
+                   c("A", "B", "EOG1"))
+  expect_identical(tfr(eeg, freqs = 10, exclude = "bads")$channels, "A")
+})
+
+test_that("named channels come out in the order they are written", {
+  eeg <- make_tfr_eeg()
+  all <- tfr(eeg, freqs = 10, channels = "all")
+  r   <- tfr(eeg, freqs = 10, channels = c("EOG1", "A"))
+  expect_identical(rownames(r$power), c("EOG1", "A"))
+  expect_identical(r$power["EOG1", , ], all$power["EOG1", , ])
+  expect_identical(r$power["A", , ], all$power["A", , ])
+})
+
+# ============================================================================
+# 14. Bad stretches and missing values
+# ============================================================================
+
+test_that("a value is missing exactly when its wavelet reaches a bad sample", {
+  eeg   <- make_tfr_eeg()
+  clean <- tfr(eeg, freqs = c(5, 23))
+  r     <- tfr(mark(eeg, 301, 320), freqs = c(5, 23))
+  for (k in 1:2) {
+    miss <- touched(c(5, 23)[k], 301, 320)
+    for (ch in c("A", "B")) {
+      expect_identical(is.na(r$power[ch, k, ]), miss)
+      # every other value is what it was without the stretch
+      expect_lt(max(abs(r$power[ch, k, !miss] - clean$power[ch, k, !miss])),
+                1e-9)
+    }
+  }
+  # the slow wave, with the long wavelet, loses more
+  expect_gt(sum(is.na(r$power["A", 1, ])), sum(is.na(r$power["A", 2, ])))
+})
+
+test_that("bad stretches work with decim", {
+  r <- tfr(mark(make_tfr_eeg(), 301, 320), freqs = c(5, 23), decim = 7)
+  kept <- seq(1, 600, by = 7)
+  expect_identical(is.na(r$power["B", 1, ]), touched(5, 301, 320)[kept])
+  expect_identical(is.na(r$power["B", 2, ]), touched(23, 301, 320)[kept])
+})
+
+test_that("a bad stretch at the start or the end of the recording", {
+  eeg <- make_tfr_eeg()
+  r <- tfr(mark(eeg, 1, 5), freqs = 23)
+  expect_identical(is.na(r$power["A", 1, ]), touched(23, 1, 5))
+  r <- tfr(mark(eeg, 596, 600), freqs = 23)
+  expect_identical(is.na(r$power["A", 1, ]), touched(23, 596, 600))
+})
+
+test_that("reject_by_annotation = FALSE and other notes change nothing", {
+  eeg   <- make_tfr_eeg()
+  clean <- tfr(eeg, freqs = 23)
+  expect_identical(tfr(mark(eeg, 301, 320), freqs = 23,
+                         reject_by_annotation = FALSE)$power, clean$power)
+  expect_identical(tfr(mark(eeg, 301, 320, "blink"), freqs = 23)$power,
+                   clean$power)
+  # a join, as eeg_concatenate() marks it, has no length
+  join <- mark(eeg, 301, 320, "BAD_boundary")
+  join$annotations$duration <- 0
+  expect_identical(tfr(join, freqs = 23)$power, clean$power)
+})
+
+test_that("what is inside a bad stretch does not matter", {
+  eeg  <- mark(make_tfr_eeg(), 301, 320)
+  ref  <- tfr(eeg, freqs = c(5, 23))
+  for (junk in list(1e9, NA_real_, NaN, Inf)) {
+    x <- eeg
+    x$data[1:2, 301:320] <- junk
+    r <- expect_silent(tfr(x, freqs = c(5, 23)))
+    expect_identical(is.na(r$power), is.na(ref$power))
+    expect_lt(max(abs(r$power - ref$power), na.rm = TRUE), 1e-9)
+  }
+})
+
+test_that("a missing value outside bad stretches empties its channel only", {
+  eeg   <- make_tfr_eeg()
+  clean <- tfr(eeg, freqs = 23)
+  eeg$data["B", 100] <- NA
+  expect_warning(r <- tfr(eeg, freqs = 23), "NaN/Inf.*B")
+  expect_true(all(is.na(r$power["B", , ])))
+  expect_identical(r$power["A", , ], clean$power["A", , ])
+})
+
+test_that("a recording that is bad everywhere is refused", {
+  expect_error(tfr(mark(make_tfr_eeg(), 1, 600), freqs = 23),
+               "Every sample")
+})
+
+test_that("a frequency with no value left gives a warning", {
+  # the 5 Hz wavelet of 9 cycles (573 samples, 286 on each side) reaches the
+  # stretch of samples 100 to 500 from every time point
+  expect_warning(r <- tfr(mark(make_tfr_eeg(), 100, 500),
+                          freqs = c(5, 23), n_cycles = c(9, 7)),
+                 "No value is left for 5 Hz")
+  expect_true(all(is.na(r$power[, 1, ])))
+  expect_false(all(is.na(r$power[, 2, ])))
+})
+
+# ============================================================================
+# 15. What is printed
+# ============================================================================
+
+test_that("verbose prints a summary, verbose = FALSE prints nothing", {
+  eeg <- mark(make_tfr_eeg(), 301, 320)
+  expect_silent(tfr(eeg, freqs = 23, channels = "all"))
+  out <- capture.output(eeg_tfr(eeg, freqs = c(5, 23), channels = "all"))
+  expect_true(any(grepl("Time-frequency, Morlet wavelets", out)))
+  expect_true(any(grepl("Longest wavelet: +445 samples", out)))
+  expect_true(any(grepl("Bad annotations: +20 of 600", out)))
+  expect_true(any(grepl("Result: +3 x 2 x 600", out)))
+})
+
+test_that("printing the result gives a summary, not the numbers", {
+  r <- tfr(make_tfr_eeg(), freqs = c(5, 7, 23), decim = 2)
+  out <- capture.output(back <- print(r))
+  expect_identical(back, r)
+  expect_lt(length(out), 20)
+  expect_true(any(grepl("EEG Time-Frequency Object", out)))
+  expect_true(any(grepl("Frequencies: +3 \\(5 to 23 Hz\\)", out)))
+  expect_true(any(grepl("Cycles: +7 *$", out)))
+  expect_true(any(grepl("Time points: +300 \\(0 to 2.99 s\\)", out)))
+  expect_true(any(grepl("2 x 3 x 300", out)))
+  expect_true(any(grepl("Missing values: +no", out)))
+  holes <- tfr(mark(make_tfr_eeg(), 301, 320), freqs = 23,
+               channels = "all")
+  expect_true(any(grepl("Missing values: +yes", capture.output(print(holes)))))
+})
+
+# ============================================================================
+# 16. Reference numbers
+# ============================================================================
+# The recording "sig2" at the first sample, sample 40, sample 301 and the last
+# sample, with the default 7 cycles.
+
+test_that("reference: power with the default settings", {
+  r  <- tfr(make_tfr_eeg(), freqs = c(5, 7, 23))
+  at <- c(1, 40, 301, 600)
+  want <- list(
+    A = rbind(
+      c(25.849254209554427, 11.973083717985576, 0.27985163842113947,
+        26.005385088572613),
+      c(126.03541732105035, 402.33548203666345, 507.76998191787453,
+        134.77445839273804),
+      c(3.2089343324824773, 17.169695082346266, 17.170410807167407,
+        6.8466271481128791)),
+    B = rbind(
+      c(509.97665372240891, 1306.2535682817695, 1974.6611448693084,
+        530.33230025178011),
+      c(126.08890797247419, 70.741963876456197, 25.83382294943069,
+        264.66865782030033),
+      c(6.6951198334996365, 2.6032111247940403e-07, 5.6504849721535948e-11,
+        30.719595913976736)))
+  for (ch in c("A", "B")) {
+    expect_lt(max(abs(r$power[ch, , at] - want[[ch]])), 1e-9)
+  }
+})
+
+test_that("reference: cycles per frequency, and every 7th time point", {
+  r <- tfr(make_tfr_eeg(), freqs = c(23, 5), n_cycles = c(9, 3), decim = 7)
+  expect_identical(dim(r$power), c(2L, 2L, 86L))
+  at <- c(1, 10, 86)
+  want <- list(
+    A = rbind(
+      c(4.4012313956280202, 22.076972325767699, 11.482994636959262),
+      c(53.934841265078674, 72.352760539019798, 71.901131272093963)),
+    B = rbind(
+      c(5.0956501783820132, 4.4088805910169667e-11, 20.582945548923863),
+      c(228.77402677684981, 848.90082327319931, 378.91390205956208)))
+  for (ch in c("A", "B")) {
+    expect_lt(max(abs(r$power[ch, , at] - want[[ch]])), 1e-9)
+  }
 })

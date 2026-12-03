@@ -210,9 +210,12 @@
   }
 
   left_out <- setdiff(seq_len(n_ch), keep)
-  if (length(left_out) == 0L) return(input_obj)
+  # Stop here only when there is nothing to do: every row is used AND in the
+  # order of the data. Naming every row in another order leaves no row out,
+  # but the rows still have to be put in that order below.
+  if (length(left_out) == 0L && !is.unsorted(keep)) return(input_obj)
 
-  if (verbose) {
+  if (verbose && length(left_out) > 0L) {
     message(fn_name, "(): ", length(keep), " of ", n_ch, " channels used. ",
             "Left out: ", .name_list(chan_names[left_out]), ".",
             if (identical(channels, "eeg") && length(exclude) == 0L)

@@ -35,7 +35,7 @@
 #   2. The numbers of the brain channels do not change
 #   3. channels = "all" gives every row
 #   4. exclude: "bads" and names
-#   5. channels: names, types, row numbers
+#   5. channels: names, types, row numbers, and the order of the rows
 #   6. Wrong input
 #   7. An object without stored channel types
 #   8. Missing values (NaN) in a channel that is left out or used
@@ -295,21 +295,107 @@ test_that("channels by type: \"eog\" gives the eye channel, c(\"eeg\", \"eog\") 
                    "Status")
 })
 
-test_that("channels by name: rows come out in the order of the data table", {
+test_that("channels by name: rows come out in the order the names are written", {
   x <- ch_eeg()
   expect_identical(rows_of(eeg_multitaper(x, channels = c("Cz", "C3"),
+                                          verbose = FALSE)),
+                   c("Cz", "C3"))
+  expect_identical(rows_of(eeg_multitaper(x, channels = c("C3", "Cz"),
                                           verbose = FALSE)),
                    c("C3", "Cz"))
   # a name picks a channel of any type, a bad one too
   expect_identical(rows_of(eeg_multitaper(x, channels = c("C4", "ECG"),
                                           verbose = FALSE)),
                    c("C4", "ECG"))
+  expect_identical(rows_of(eeg_multitaper(x, channels = c("ECG", "C4"),
+                                          verbose = FALSE)),
+                   c("ECG", "C4"))
 })
 
-test_that("channels by row number", {
+test_that("channels by row number: rows come out in the order the numbers are written", {
   x <- ch_eeg()
   expect_identical(rows_of(eeg_fft(x, channels = c(4, 1), verbose = FALSE)),
+                   c("VEOG", "C3"))
+  expect_identical(rows_of(eeg_fft(x, channels = c(1, 4), verbose = FALSE)),
                    c("C3", "VEOG"))
+})
+
+test_that("the order of the names holds for every function and every input", {
+  for (fn in names(FUN_CH)) for (inp in names(INPUT_CH)) {
+    expect_rows(FUN_CH[[fn]](INPUT_CH[[inp]](), channels = c("Cz", "C3")),
+                c("Cz", "C3"))
+    expect_rows(FUN_CH[[fn]](INPUT_CH[[inp]](), channels = c("ECG", "C3", "VEOG")),
+                c("ECG", "C3", "VEOG"))
+  }
+})
+
+test_that("rows written in another order than the data keep their own numbers", {
+  # ECG, C3 and VEOG are rows 5, 1 and 4. If the names were put in one order and
+  # the numbers in another, a name would carry the numbers of another row.
+  ord <- c("ECG", "C3", "VEOG")
+  for (fn in c("eeg_fft", "eeg_psd_welch", "eeg_multitaper")) {
+    for (inp in c("eeg", "eeg_epochs")) {
+      x <- INPUT_CH[[inp]]()
+      a <- FUN_CH[[fn]](x, channels = "all")
+      d <- FUN_CH[[fn]](x, channels = ord)
+      expect_equal(d$power, a$power[ord, ], tolerance = 1e-14)
+    }
+    x <- ch_evoked()
+    a <- FUN_CH[[fn]](x, channels = "all")
+    d <- FUN_CH[[fn]](x, channels = ord)
+    for (cond in c("A", "B")) {
+      expect_equal(d$power[[cond]], a$power[[cond]][ord, ], tolerance = 1e-14)
+    }
+  }
+  # band power: continuous and evoked
+  b <- eeg_band_power(ch_eeg(), channels = "all", verbose = FALSE)
+  e <- eeg_band_power(ch_eeg(), channels = ord, verbose = FALSE)
+  expect_equal(e$delta, b$delta[match(ord, b$channel)], tolerance = 1e-14)
+  x <- ch_evoked()
+  a <- eeg_band_power(x, channels = "all", verbose = FALSE)
+  d <- eeg_band_power(x, channels = ord, verbose = FALSE)
+  expect_equal(d$B$delta, a$B$delta[match(ord, a$B$channel)], tolerance = 1e-14)
+})
+
+test_that("types and \"all\" stay in the order of the data, however they are written", {
+  x <- ch_eeg()
+  expect_identical(rows_of(eeg_psd_welch(x, channels = c("eog", "eeg"),
+                                         verbose = FALSE)),
+                   c("C3", "Cz", "C4", "VEOG"))
+  expect_identical(rows_of(eeg_psd_welch(x, channels = c("ecg", "eog"),
+                                         verbose = FALSE)),
+                   c("VEOG", "ECG"))
+  expect_identical(rows_of(eeg_psd_welch(x, channels = "all", verbose = FALSE)),
+                   NAMES_CH)
+})
+
+test_that("a name or a row number written twice gives one row, at its first place", {
+  x <- ch_eeg()
+  expect_identical(rows_of(eeg_fft(x, channels = c("Cz", "C3", "Cz"),
+                                   verbose = FALSE)),
+                   c("Cz", "C3"))
+  expect_identical(rows_of(eeg_fft(x, channels = c(2, 1, 2), verbose = FALSE)),
+                   c("Cz", "C3"))
+})
+
+test_that("exclude leaves rows out and the others keep the order they are written in", {
+  x <- ch_eeg()
+  expect_identical(rows_of(eeg_fft(x, channels = c("C4", "Cz", "C3"),
+                                   exclude = "bads", verbose = FALSE)),
+                   c("Cz", "C3"))
+  expect_identical(rows_of(eeg_fft(x, channels = c("C4", "Cz", "C3"),
+                                   exclude = "Cz", verbose = FALSE)),
+                   c("C4", "C3"))
+})
+
+test_that("the cut object keeps names, types and data together, in the order written", {
+  cut <- eeganalysis:::.select_spectrum_channels(
+    ch_eeg(), c("ECG", "C3", "VEOG"), character(0), "eeg_fft", FALSE)
+  expect_identical(cut$channels, c("ECG", "C3", "VEOG"))
+  expect_identical(unname(cut$channel_types), c("ecg", "eeg", "eog"))
+  expect_identical(nrow(cut$data), 3L)
+  expect_equal(unname(cut$data[1, ]), unname(ch_signal()["ECG", ]))
+  expect_equal(unname(cut$data[2, ]), unname(ch_signal()["C3", ]))
 })
 
 test_that("a type works on epochs and evoked input too", {
@@ -535,7 +621,9 @@ test_that("eeg_band_power(): channels and exclude reach every method", {
     x <- ch_eeg()
     a <- eeg_band_power(x, method = m, channels = "all", verbose = FALSE)
     d <- eeg_band_power(x, method = m, channels = c("ECG", "VEOG"), verbose = FALSE)
-    expect_equal(d$delta, a$delta[4:5], tolerance = 1e-14)
+    expect_identical(d$channel, c("ECG", "VEOG"))
+    expect_equal(d$delta, a$delta[match(c("ECG", "VEOG"), a$channel)],
+                 tolerance = 1e-14)
   }
 })
 

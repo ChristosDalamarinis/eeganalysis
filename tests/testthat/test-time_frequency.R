@@ -32,9 +32,16 @@
 #  14. Bad stretches and missing values
 #  15. What is printed
 #  16. Reference numbers
+# Test suites for eeg_tfr() on epochs:
+#  17. Input checks
+#  18. The result
+#  19. Inter-trial coherence
+#  20. Missing values and what is printed
+#  21. Reference numbers
 #
-# The reference numbers in suites 6, 10 and 16 (and the lengths in suite 2) were
-# measured with the reference implementation in Python, so no test needs Python.
+# The reference numbers in suites 6, 10, 16 and 21 (and the lengths in suite 2)
+# were measured with the reference implementation in Python, so no test needs
+# Python.
 #
 # Author: Christos Dalamarinis
 # Date: Dec 2026
@@ -516,9 +523,9 @@ touched <- function(freq, first, last, n = 600, sfreq = 200, n_cycles = 7) {
 # 11. Input checks
 # ============================================================================
 
-test_that("only continuous data is taken", {
+test_that("only continuous data and epochs are taken", {
   eeg <- make_tfr_eeg()
-  for (bad in list(eeg$data, list(), structure(list(), class = "eeg_epochs"),
+  for (bad in list(eeg$data, list(),
                    structure(list(), class = "eeg_evoked"))) {
     expect_error(eeg_tfr(bad, freqs = 10), "continuous data")
   }
@@ -803,5 +810,351 @@ test_that("reference: cycles per frequency, and every 7th time point", {
       c(228.77402677684981, 848.90082327319931, 378.91390205956208)))
   for (ch in c("A", "B")) {
     expect_lt(max(abs(r$power[ch, , at] - want[[ch]])), 1e-9)
+  }
+})
+
+# ============================================================================
+# eeg_tfr() on epochs
+# ============================================================================
+
+# Five made-up trials of 3 s at 200 Hz, of the types 2, 1, 2, 1, 2: channels A
+# and B, whose phases differ from trial to trial, and an eye channel.
+make_trials <- function(n = 5) {
+  vapply(seq_len(n), function(k) {
+    rbind(A    = 3 * sin(2 * pi * 7 * t600 + k) + cos(2 * pi * 23 * t600 + k * k),
+          B    = 5 * cos(2 * pi * 5 * t600 + 0.3 * k) + 2 * t600,
+          EOG1 = sin(2 * pi * 11 * t600))
+  }, matrix(0, 3, 600))
+}
+
+# An 'eeg_epochs' object around an array channels x time points x trials.
+as_epochs <- function(data, types = rep(c(2L, 1L), length.out = dim(data)[3L])) {
+  names_ch <- c("A", "B", "EOG1")[seq_len(dim(data)[1L])]
+  dimnames(data) <- list(names_ch, NULL, NULL)
+  structure(list(data = data, channels = names_ch, times = t600 - 1,
+                 events = data.frame(type = types), sampling_rate = 200,
+                 channel_types = c("eeg", "eeg", "eog")[seq_len(dim(data)[1L])],
+                 bads = character(0)),
+            class = "eeg_epochs")
+}
+
+make_tfr_epochs <- function() as_epochs(make_trials())
+
+# The power of one channel in one trial, frequencies x time points.
+one_power <- function(x, wavelets = ws3) Mod(convolve(x, wavelets))[1, , ]^2
+
+# ============================================================================
+# 17. Epochs: input checks
+# ============================================================================
+
+test_that("epochs whose data were not loaded are refused", {
+  ep <- make_tfr_epochs()
+  ep$data <- NULL
+  expect_error(tfr(ep, freqs = 10), "preload")
+})
+
+test_that("without an event type for every trial, only by = \"all\" works", {
+  for (events in list(NULL, data.frame(type = c(1, 2)),
+                      data.frame(type = c(1, 2, NA, 1, 2)))) {
+    ep <- make_tfr_epochs()
+    ep$events <- events
+    expect_error(tfr(ep, freqs = 10, channels = "all"), "by = \"all\"")
+    expect_identical(tfr(ep, freqs = 10, channels = "all", by = "all")$n_trials,
+                     5L)
+  }
+})
+
+test_that("a wrong 'by' is refused", {
+  expect_error(tfr(make_tfr_epochs(), freqs = 10, by = "trial"), "should be")
+})
+
+test_that("a wavelet longer than an epoch is refused", {
+  # at 200 Hz and 7 cycles the 2 Hz wavelet is longer than the 600 samples
+  expect_error(tfr(make_tfr_epochs(), freqs = c(10, 2), channels = "all"),
+               "longer than an epoch")
+})
+
+# ============================================================================
+# 18. Epochs: the result
+# ============================================================================
+
+test_that("one array for each condition, in the order they first appear", {
+  r <- tfr(make_tfr_epochs(), freqs = c(5, 7, 23), channels = c("A", "B"))
+  expect_s3_class(r, "eeg_tfr")
+  expect_identical(r$input_class, "eeg_epochs")
+  expect_identical(r$conditions, c("2", "1"))
+  expect_identical(r$n_trials, c(3L, 2L))
+  expect_identical(names(r$power), c("2", "1"))
+  expect_identical(names(r$itc), c("2", "1"))
+  for (part in c(r$power, r$itc)) {
+    expect_identical(dim(part), c(2L, 3L, 600L))
+    expect_identical(rownames(part), c("A", "B"))
+  }
+  expect_identical(r$times, t600 - 1)                  # counted from the event
+  expect_identical(r$frequencies, c(5, 7, 23))
+})
+
+test_that("the power is the mean over the trials of each trial's power", {
+  ep <- make_tfr_epochs()
+  r  <- tfr(ep, freqs = c(5, 7, 23), n_cycles = 5)
+  for (ch in c("A", "B")) {
+    for (cond in c("2", "1")) {
+      trials <- which(ep$events$type == cond)
+      want <- Reduce(`+`, lapply(trials, function(k) {
+        one_power(ep$data[ch, , k])
+      })) / length(trials)
+      expect_lt(max(abs(r$power[[cond]][ch, , ] - want)), 1e-9)
+    }
+  }
+})
+
+test_that("by = \"all\" averages every trial together", {
+  ep   <- make_tfr_epochs()
+  each <- tfr(ep, freqs = c(5, 23))
+  all  <- tfr(ep, freqs = c(5, 23), by = "all")
+  expect_identical(all$conditions, "all")
+  expect_identical(all$n_trials, 5L)
+  want <- (3 * each$power[["2"]] + 2 * each$power[["1"]]) / 5
+  expect_lt(max(abs(all$power$all - want)), 1e-9)
+})
+
+test_that("many trials are all counted", {
+  # more than two groups of 50
+  ep <- as_epochs(make_trials(120)[1, , , drop = FALSE], types = rep(1L, 120))
+  r  <- tfr(ep, freqs = c(5, 7, 23), n_cycles = 5)
+  coefs <- convolve(t(ep$data[1, , ]), ws3)            # all trials in one go
+  want_power <- colMeans(Mod(coefs)^2)
+  want_itc   <- Mod(colMeans(coefs / Mod(coefs)))
+  expect_identical(r$n_trials, 120L)
+  expect_lt(max(abs(r$power[["1"]][1, , ] - want_power)), 1e-9)
+  expect_lt(max(abs(r$itc[["1"]][1, , ] - want_itc)), 1e-9)
+})
+
+test_that("decim keeps every decim-th value for epochs too", {
+  ep   <- make_tfr_epochs()
+  full <- tfr(ep, freqs = c(5, 23))
+  r    <- tfr(ep, freqs = c(5, 23), decim = 7)
+  kept <- seq(1, 600, by = 7)
+  expect_identical(r$times, ep$times[kept])
+  for (cond in r$conditions) {
+    expect_identical(r$power[[cond]], full$power[[cond]][, , kept])
+    expect_identical(r$itc[[cond]], full$itc[[cond]][, , kept])
+  }
+})
+
+test_that("channels and exclude work for epochs", {
+  ep <- make_tfr_epochs()
+  ep$bads <- "B"
+  expect_identical(suppressMessages(tfr(ep, freqs = 10))$channels, c("A", "B"))
+  r <- suppressMessages(tfr(ep, freqs = 10, exclude = "bads"))
+  expect_identical(rownames(r$power[["2"]]), "A")
+  all <- tfr(ep, freqs = 10, channels = "all")
+  two <- suppressMessages(tfr(ep, freqs = 10, channels = c("EOG1", "A")))
+  expect_identical(two$power[["1"]], all$power[["1"]][c("EOG1", "A"), , ,
+                                                      drop = FALSE])
+})
+
+test_that("it works on what epoch_eeg() gives, like average_epochs()", {
+  eeg <- new_eeg(matrix(sin(2 * pi * 10 * (0:3999) / 200), 1), "Cz", 200)
+  eeg$events <- data.frame(onset = c(500, 1200, 2000, 2800),
+                           onset_time = c(500, 1200, 2000, 2800) / 200,
+                           type = c(7, 3, 7, 7), description = "")
+  invisible(capture.output(
+    ep <- epoch_eeg(eeg, tmin = -1, tmax = 2, baseline = NULL,
+                    verbose = FALSE)))
+  r <- tfr(ep, freqs = 10)
+  erp <- average_epochs(ep, verbose = FALSE)
+  expect_identical(r$conditions, erp$conditions)
+  expect_identical(r$n_trials, erp$n_trials)
+  expect_identical(r$times, ep$times)
+  expect_identical(dim(r$power[["3"]]), c(1L, 1L, 601L))
+})
+
+test_that("continuous data gives no ITC and no conditions", {
+  r <- tfr(make_tfr_eeg(), freqs = 10, channels = "all")
+  expect_null(r$itc)
+  expect_null(r$conditions)
+  expect_null(r$n_trials)
+})
+
+# ============================================================================
+# 19. Inter-trial coherence
+# ============================================================================
+
+test_that("ITC is 1 when every trial is the same, and with one trial", {
+  trial <- make_trials(1)
+  same  <- as_epochs(trial[, , rep(1, 4), drop = FALSE], types = rep(1L, 4))
+  r     <- tfr(same, freqs = c(5, 23), channels = c("A", "B"))
+  expect_lt(max(abs(r$itc[["1"]] - 1)), 1e-12)
+  alone <- tfr(as_epochs(trial, types = 1L), freqs = c(5, 23),
+               channels = c("A", "B"))
+  expect_lt(max(abs(alone$itc[["1"]] - 1)), 1e-12)
+  expect_lt(max(abs(alone$power[["1"]] - r$power[["1"]])), 1e-9)
+})
+
+test_that("a trial and its mirror image give ITC 0 and the same power", {
+  trial <- make_trials(1)[, , 1]
+  pair  <- array(c(trial, -trial), c(3, 600, 2))
+  r     <- tfr(as_epochs(pair, types = c(1L, 1L)), freqs = c(5, 23))
+  alone <- tfr(as_epochs(pair[, , 1, drop = FALSE], types = 1L),
+               freqs = c(5, 23))
+  expect_lt(max(r$itc[["1"]]), 1e-12)
+  expect_lt(max(abs(r$power[["1"]] - alone$power[["1"]])), 1e-9)
+})
+
+test_that("ITC looks at the phase only, not at the size of a trial", {
+  ep    <- make_tfr_epochs()
+  louder <- ep
+  louder$data[, , 2] <- 100 * louder$data[, , 2]
+  a <- tfr(ep, freqs = c(5, 23), by = "all")
+  b <- tfr(louder, freqs = c(5, 23), by = "all")
+  expect_lt(max(abs(a$itc$all - b$itc$all)), 1e-10)
+  expect_gt(max(b$power$all / a$power$all), 100)
+  expect_true(all(a$itc$all >= 0 & a$itc$all <= 1 + 1e-12))
+})
+
+test_that("random phases keep their power but have a low ITC", {
+  set.seed(5)
+  tt <- t600
+  wave <- function(phase) {
+    array(vapply(phase, function(p) 5 * sin(2 * pi * 10 * tt + p),
+                 numeric(600)), c(1, 600, length(phase)))
+  }
+  locked <- tfr(as_epochs(wave(rep(0, 50)), rep(1L, 50)), freqs = 10)
+  random <- tfr(as_epochs(wave(runif(50, 0, 2 * pi)), rep(1L, 50)), freqs = 10)
+  mid <- 301
+  expect_gt(locked$itc[["1"]][1, 1, mid], 0.999)
+  expect_lt(random$itc[["1"]][1, 1, mid], 0.3)
+  expect_lt(abs(random$power[["1"]][1, 1, mid] /
+                  locked$power[["1"]][1, 1, mid] - 1), 1e-3)
+})
+
+test_that("a flat channel has no power and no ITC", {
+  ep <- make_tfr_epochs()
+  ep$data["B", , ] <- 0
+  r <- tfr(ep, freqs = 10)
+  expect_identical(max(r$power[["2"]]["B", , ]), 0)
+  expect_true(all(is.na(r$itc[["2"]]["B", , ])))
+  expect_false(anyNA(r$itc[["2"]]["A", , ]))
+})
+
+# ============================================================================
+# 20. Epochs: missing values and what is printed
+# ============================================================================
+
+test_that("a missing value empties its channel in its condition only", {
+  ep    <- make_tfr_epochs()
+  clean <- tfr(ep, freqs = c(5, 23))
+  for (junk in c(NA, NaN, Inf)) {
+    x <- ep
+    x$data["B", 100, 3] <- junk                       # trial 3 is of type 2
+    expect_warning(r <- tfr(x, freqs = c(5, 23)), "B in condition 2")
+    expect_true(all(is.na(r$power[["2"]]["B", , ])))
+    expect_true(all(is.na(r$itc[["2"]]["B", , ])))
+    expect_identical(r$power[["2"]]["A", , ], clean$power[["2"]]["A", , ])
+    expect_identical(r$power[["1"]], clean$power[["1"]])
+    expect_identical(r$itc[["1"]], clean$itc[["1"]])
+  }
+})
+
+test_that("verbose prints a summary of the epochs", {
+  ep <- make_tfr_epochs()
+  out <- capture.output(eeg_tfr(ep, freqs = c(5, 23), channels = "all"))
+  expect_true(any(grepl("\\[eeg_epochs\\]", out)))
+  expect_true(any(grepl("Conditions: +2 \\(3 trials\\), 1 \\(2 trials\\)", out)))
+  expect_true(any(grepl("Longest wavelet: +445 samples", out)))
+  expect_true(any(grepl("up to 1.11 s at each end", out)))
+  expect_true(any(grepl("power and ITC, 2 x 3 x 2 x 600", out)))
+  expect_silent(tfr(ep, freqs = 5, channels = "all"))
+})
+
+test_that("printing a result of epochs gives a summary", {
+  r <- tfr(make_tfr_epochs(), freqs = c(5, 7, 23), channels = "all")
+  out <- capture.output(back <- print(r))
+  expect_identical(back, r)
+  expect_lt(length(out), 22)
+  expect_true(any(grepl("Conditions: +2 \\(3 trials\\), 1 \\(2 trials\\)", out)))
+  expect_true(any(grepl("one array per condition, 3 x 3 x 600", out)))
+  expect_true(any(grepl("Missing values: +no", out)))
+  r$power[["1"]][1, 1, 1] <- NA
+  expect_true(any(grepl("Missing values: +yes", capture.output(print(r)))))
+})
+
+# ============================================================================
+# 21. Epochs: reference numbers
+# ============================================================================
+# The five trials at the first sample, sample 40, sample 301 and the last
+# sample, with the default 7 cycles. Rows are 5, 7 and 23 Hz.
+
+test_that("reference: power and ITC of two conditions", {
+  r  <- tfr(make_tfr_epochs(), freqs = c(5, 7, 23))
+  at <- c(1, 40, 301, 600)
+  power <- list(
+    "2" = list(
+      A = rbind(
+        c(21.391222756474924, 10.051787960836844, 0.27985620708675085,
+          21.466903031331132),
+        c(128.04796176313505, 402.55470201782714, 507.77010340931594,
+          133.28849257969225),
+        c(2.7531869598994634, 17.168960922510895, 17.170819234987484,
+          9.6345324811113766)),
+      B = rbind(
+        c(469.73344837158078, 1267.1455153643149, 1974.661793937313,
+          767.0147396401386),
+        c(95.969086798372587, 68.015446344696798, 25.833890816680135,
+          217.16417794516801),
+        c(3.3979182596939514, 1.5326631011190116e-07, 2.975501911257882e-10,
+          21.314386278539086))),
+    "1" = list(
+      A = rbind(
+        c(19.45108297332461, 8.7370297282445879, 0.27985791532662124,
+          19.297998029731858),
+        c(134.23156884782568, 407.35368222744881, 507.77012962754378,
+          126.90569087630568),
+        c(7.0585059310523919, 17.170428348824288, 17.170850639166986,
+          6.1093528721687207)),
+      B = rbind(
+        c(455.29284742460425, 1251.629235808688, 1974.6618262809377,
+          796.87606422056581),
+        c(93.906282011032232, 69.45836695744643, 25.833894818780955,
+          225.26059054574756),
+        c(3.3421756579529163, 1.5943131626103107e-07, 3.0978561994694133e-10,
+          22.000886464587925))))
+  itc <- list(
+    "2" = list(
+      A = rbind(
+        c(0.032093806662241361, 0.015566798506562802, 0.05590563277138734,
+          0.024697759094381232),
+        c(0.07606047434500178, 0.059247209067060075, 0.055902156368148027,
+          0.054147617920411957),
+        c(0.52347808009424568, 0.42716193641994604, 0.42714342696310875,
+          0.28262233364357786)),
+      B = rbind(
+        c(0.86193875273697218, 0.87494613455555914, 0.88355710879795724,
+          0.93354477764004185),
+        c(0.8690436937701449, 0.89875022635470381, 0.8835572995329195,
+          0.9547852530840949),
+        c(0.92353816295893565, 0.97806289365225685, 0.94848919793736286,
+          0.99828379892583863))),
+    "1" = list(
+      A = rbind(
+        c(0.61826896212108395, 0.6418846572804352, 0.54029638909012789,
+          0.62540635552837909),
+        c(0.51168880079685175, 0.53395472949340805, 0.54030224059176457,
+          0.56773948108029915),
+        c(0.68300763276556353, 0.96015407199703728, 0.96016670309631513,
+          0.95377693856022716)),
+      B = rbind(
+        c(0.94463687056798606, 0.95117954265703808, 0.9553365018910619,
+          0.97564948059018086),
+        c(0.95007278160258257, 0.96260652250340883, 0.95533658109650021,
+          0.98376866488371228),
+        c(0.98889393013160842, 0.99628907462809591, 0.98635075815089013,
+          0.99938491801427243))))
+  for (cond in c("2", "1")) {
+    for (ch in c("A", "B")) {
+      expect_lt(max(abs(r$power[[cond]][ch, , at] - power[[cond]][[ch]])), 1e-9)
+      expect_lt(max(abs(r$itc[[cond]][ch, , at] - itc[[cond]][[ch]])), 1e-7)
+    }
   }
 })

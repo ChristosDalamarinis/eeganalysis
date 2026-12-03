@@ -10,14 +10,16 @@ eeg_tfr(
   n_cycles = 7,
   decim = 1,
   reject_by_annotation = TRUE,
+  by = c("event_type", "all"),
   channels = "eeg",
   exclude = character(0),
   verbose = TRUE
 )
 }
 \arguments{
-\item{input_obj}{An object of class 'eeg' (continuous data). Epochs and
-averaged data are not supported yet.}
+\item{input_obj}{An object of class 'eeg' (continuous data) or 'eeg_epochs'
+(from \code{\link{epoch_eeg}}). Averaged data ('eeg_evoked') is not
+supported yet.}
 
 \item{freqs}{Numeric vector. The frequencies to analyse, in Hz, each above 0
 and at most half the sampling rate. There is no default.}
@@ -30,9 +32,15 @@ Default 7. See Details.}
 result: points 1, 1 + \code{decim}, 1 + 2 * \code{decim}, and so on.
 Default 1 keeps them all.}
 
-\item{reject_by_annotation}{Logical. If \code{TRUE} (default), a value that
-depends on a sample inside an annotation whose description starts with
-"bad" (any case) is set to \code{NA}. See Details.}
+\item{reject_by_annotation}{Logical. Only used for continuous data. If
+\code{TRUE} (default), a value that depends on a sample inside an
+annotation whose description starts with "bad" (any case) is set to
+\code{NA}. See Details. (\code{\link{epoch_eeg}} already drops the epochs
+that touch a bad stretch.)}
+
+\item{by}{Character. Only used for epochs. \code{"event_type"} (default)
+gives one average for each event type, as \code{\link{average_epochs}}
+does; \code{"all"} averages all trials together.}
 
 \item{channels}{Character or numeric. Which rows are analysed: channel types
 (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for every row),
@@ -48,27 +56,50 @@ marked bad is still analysed).}
 \value{
 An object of class 'eeg_tfr', a list with:
 \describe{
-\item{power}{Array, channels x frequencies x time points. The channel
-names are its row names.}
+\item{power}{For continuous data, an array, channels x frequencies x time
+points, with the channel names as row names. For epochs, a list with
+one such array for each condition, named after the conditions.}
 \item{frequencies}{The frequencies in Hz, in the order given.}
-\item{times}{The time of each kept time point, in seconds.}
+\item{times}{The time of each kept time point, in seconds. For epochs it
+is counted from the event.}
 \item{channels}{The channel names.}
 \item{n_cycles}{The number of cycles of each frequency.}
 \item{sampling_rate}{The sampling rate of the recording, in Hz.}
 \item{decim}{The \code{decim} that was used.}
 \item{method}{"morlet".}
-\item{input_class}{"eeg".}
+\item{input_class}{"eeg" or "eeg_epochs".}
+\item{itc}{Epochs only. Inter-trial coherence, a list like \code{power},
+with numbers from 0 to 1.}
+\item{conditions}{Epochs only. The condition names.}
+\item{n_trials}{Epochs only. The number of trials of each condition.}
 }
 }
 \description{
 Gives the power of every channel at every frequency in \code{freqs} and at
-every time point of a continuous recording: not only which frequencies are in
-the signal, but also when.
+every time point: not only which frequencies are in the signal, but also
+when. For continuous data this is one result for the whole recording. For
+epochs it is the average over the trials of each condition, together with the
+inter-trial coherence.
 }
 \details{
 For each frequency a Morlet wavelet, a short wave that fades in and out, is
 slid along every channel. The power at a time point is the squared size of
 the result there.
+
+\strong{Epochs.} The power is worked out for every trial on its own and then
+averaged over the trials of a condition. This keeps activity that starts at a
+different point of its cycle from trial to trial, which would cancel if the
+trials were averaged first. Only the averages are kept, not the single
+trials. No baseline correction is applied to the power.
+
+\strong{Inter-trial coherence (ITC).} For each channel, frequency and time
+point it says how alike the phase (the point in the cycle) is across the
+trials: 1 means the same in every trial, near 0 means spread evenly. With few
+trials it is high by chance: random phases give about
+\eqn{0.9 / \sqrt{n}} for \eqn{n} trials, and one trial always gives 1. So
+compare ITC only between conditions with similar numbers of trials. It is
+\code{NaN} where the signal is exactly zero, such as a reference channel kept
+as zeros.
 
 \strong{Width of the wavelets.} At \eqn{f} Hz and \eqn{n} cycles the wavelet
 is a wave under a bell curve with a standard deviation of
@@ -76,7 +107,7 @@ is a wave under a bell curve with a standard deviation of
 better and neighbouring moments worse. With 7 cycles a 4 Hz wavelet is about
 2.8 s long and a 30 Hz wavelet about 0.37 s. \code{n_cycles = freqs / 2}
 gives every wavelet the same width in time. No wavelet may be longer than
-the recording.
+the recording, or than an epoch.
 
 \strong{What the numbers are.} The power is not in uV^2. Each wavelet is
 scaled so that the squared sizes of its samples add up to 2, so a wave of a
@@ -85,30 +116,37 @@ frequencies, with more cycles and with a higher sampling rate. Compare values
 between moments, channels or recordings only at the same frequency, number of
 cycles and sampling rate.
 
-\strong{The ends of the recording.} Within half a wavelet of the start or the
-end, part of the wavelet has no signal under it, so those values are less
-reliable. They are not set to \code{NA}. The data are not filtered and their
-mean is not taken off, so data with a large offset or slow drift should be
-high-pass filtered first (\code{\link{eeg_bandpass}}): otherwise the values
-at the two ends can be far too large.
+\strong{The ends.} Within half a wavelet of the start or the end of the
+recording, or of each epoch, part of the wavelet has no signal under it, so
+those values are less reliable. They are not set to \code{NA}. Cut epochs
+longer than the time you care about, by at least half of the longest wavelet
+on each side (1.4 s at 4 Hz with 7 cycles). The data are not filtered and
+their mean is not taken off, so data with a large offset or slow drift should
+be high-pass filtered first (\code{\link{eeg_bandpass}}): otherwise the
+values at the ends can be far too large.
 
-\strong{Bad stretches.} With \code{reject_by_annotation = TRUE} a value is
-\code{NA} when its wavelet reaches a sample inside a bad annotation, so a low
-frequency (a long wavelet) loses more time around a stretch than a high one.
+\strong{Bad stretches.} For continuous data with
+\code{reject_by_annotation = TRUE} a value is \code{NA} when its wavelet
+reaches a sample inside a bad annotation, so a low frequency (a long wavelet)
+loses more time around a stretch than a high one.
 All other values are what they would be without the annotation. The
 annotation's channel column is ignored: the stretch counts for every channel.
 An annotation of length 0, such as the "BAD_boundary" that
 \code{\link{eeg_concatenate}} puts at a join, covers no sample, so nothing is
 set to \code{NA} there, although wavelets that cross the join mix both sides.
 
-\strong{Unusable values.} A channel with \code{NA}, \code{NaN} or \code{Inf}
-outside the bad stretches is \code{NA} everywhere, with a warning.
+\strong{Unusable values.} In continuous data, a channel with \code{NA},
+\code{NaN} or \code{Inf} outside the bad stretches is \code{NA} everywhere,
+with a warning. In epochs, a channel with such a value in any trial of a
+condition is \code{NA} for that condition, with a warning.
 
-\strong{Size.} The result holds channels x frequencies x time points numbers
-of 8 bytes each. 64 channels, 27 frequencies and 10 minutes at 512 Hz are
-4.2 GB. Use \code{decim}, fewer frequencies or fewer channels to make it
-smaller. \code{decim} only drops values after they are computed. It does not
-filter, so a large \code{decim} can miss fast changes.
+\strong{Size.} The result of continuous data holds channels x frequencies x
+time points numbers of 8 bytes each. 64 channels, 27 frequencies and 10
+minutes at 512 Hz are 4.2 GB. For epochs it holds twice that for each
+condition (power and ITC), with the time points of one epoch. Use
+\code{decim}, fewer frequencies or fewer channels to make it smaller.
+\code{decim} only drops values after they are computed. It does not filter,
+so a large \code{decim} can miss fast changes.
 }
 \examples{
 \dontrun{
@@ -124,9 +162,17 @@ filter, so a large \code{decim} can miss fast changes.
 
   # The same width in time at every frequency
   tfr <- eeg_tfr(eeg, freqs = 8:30, n_cycles = (8:30) / 2)
+
+  # Epochs, cut long enough for 4 Hz: one average for each event type
+  epochs <- epoch_eeg(eeg, events = c(1, 2), tmin = -1.5, tmax = 2.5)
+  tfr <- eeg_tfr(epochs, freqs = 4:30)
+  tfr$conditions                            # "1" "2"
+  dim(tfr$power[["1"]])                     # channels x frequencies x times
+  plot(tfr$times, tfr$itc[["1"]]["Cz", tfr$frequencies == 10, ], type = "l")
 }
 
 }
 \seealso{
-\code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}}
+\code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
+\code{\link{average_epochs}}
 }

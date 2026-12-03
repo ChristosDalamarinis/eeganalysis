@@ -145,7 +145,9 @@
 #             vector can also hold channel names ("Cz") or other types
 #             ("eog"), and a numeric vector row numbers: the same rules as the
 #             'channels' of eeg_bandpass() (names and types are not mixed in
-#             one call). The rows come out in the order of the data table.
+#             one call). Names and row numbers come out in the order they
+#             are written; types and "all" come out in the order of the
+#             data table.
 #   exclude   Channels to leave out although 'channels' picked them: channel
 #             names, and "bads" for the ones in input_obj$bads. The default
 #             leaves nothing out, so a channel marked bad still gets a spectrum.
@@ -184,7 +186,12 @@
   stand_in <- list(data          = matrix(0, nrow = n_ch, ncol = 1L),
                    channels      = chan_names,
                    channel_types = input_obj$channel_types)
-  keep <- sort(unique(.resolve_filter_channels(stand_in, channels)))
+  # The rows keep the order that .resolve_filter_channels() gives them:
+  # names and row numbers in the order they were written, types and "all"
+  # in the order of the data. The cut below keeps that order too. (Sorting
+  # the rows here would put them back in the order of the data and lose the
+  # order that was asked for.)
+  keep <- unique(.resolve_filter_channels(stand_in, channels))
 
   # The rows left out although they were asked for
   if (length(exclude) > 0L) {
@@ -564,8 +571,10 @@
 #' looked at. \code{channels = "all"} gives every row. \code{channels} also
 #' takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
 #' row numbers, with the same rules as the \code{channels} of
-#' \code{\link{eeg_bandpass}}; the rows come out in the order of the data
-#' table. \code{exclude} leaves channels out although \code{channels} picked
+#' \code{\link{eeg_bandpass}}; names and row numbers come out in the order
+#' you write them (\code{c("Cz", "C3")} gives Cz, then C3), types and
+#' \code{"all"} in the order of the data table. \code{exclude} leaves channels
+#' out although \code{channels} picked
 #' them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
 #' channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
 #' marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The
@@ -1027,8 +1036,10 @@ eeg_fft <- function(input_obj,
 #' looked at. \code{channels = "all"} gives every row. \code{channels} also
 #' takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
 #' row numbers, with the same rules as the \code{channels} of
-#' \code{\link{eeg_bandpass}}; the rows come out in the order of the data
-#' table. \code{exclude} leaves channels out although \code{channels} picked
+#' \code{\link{eeg_bandpass}}; names and row numbers come out in the order
+#' you write them (\code{c("Cz", "C3")} gives Cz, then C3), types and
+#' \code{"all"} in the order of the data table. \code{exclude} leaves channels
+#' out although \code{channels} picked
 #' them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
 #' channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
 #' marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The
@@ -1652,8 +1663,10 @@ eeg_psd_welch <- function(input_obj,
 #' looked at. \code{channels = "all"} gives every row. \code{channels} also
 #' takes channel names (\code{c("Cz", "Pz")}), other types (\code{"eog"}) and
 #' row numbers, with the same rules as the \code{channels} of
-#' \code{\link{eeg_bandpass}}; the rows come out in the order of the data
-#' table. \code{exclude} leaves channels out although \code{channels} picked
+#' \code{\link{eeg_bandpass}}; names and row numbers come out in the order
+#' you write them (\code{c("Cz", "C3")} gives Cz, then C3), types and
+#' \code{"all"} in the order of the data table. \code{exclude} leaves channels
+#' out although \code{channels} picked
 #' them: \code{"bads"} stands for the channels in \code{input_obj$bads}, and
 #' channel names can be given too. An example: 7 channels, C3, Cz and C4 (C4
 #' marked bad), VEOG (eog), ECG (ecg), MISC1 (misc) and Status (status). The

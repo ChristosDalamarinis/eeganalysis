@@ -9,9 +9,10 @@
 # of a wave of one frequency that fades in and out. It is slid along the signal,
 # and where the signal matches it the result is large.
 #
-# So far this file holds two internal helpers: .morlet_wavelets(), which makes
-# the wavelets, and .convolve_wavelets(), which slides them along the signal.
-# The function that a user calls is not built yet.
+# The user calls eeg_tfr(). For now it takes continuous data only; epochs and
+# averaged data are not built yet. It rests on two internal helpers:
+# .morlet_wavelets(), which makes the wavelets, and .convolve_wavelets(), which
+# slides them along the signal.
 #
 # Author: Christos Dalamarinis
 # Date: Dec - 2026
@@ -186,4 +187,286 @@
   }
 
   out
+}
+
+#' Time-Frequency Analysis With Morlet Wavelets
+#'
+#' Gives the power of every channel at every frequency in \code{freqs} and at
+#' every time point of a continuous recording: not only which frequencies are in
+#' the signal, but also when.
+#'
+#' @param input_obj An object of class 'eeg' (continuous data). Epochs and
+#'   averaged data are not supported yet.
+#' @param freqs Numeric vector. The frequencies to analyse, in Hz, each above 0
+#'   and at most half the sampling rate. There is no default.
+#' @param n_cycles Numeric. The width of the wavelets, counted in cycles of
+#'   their own frequency: one number for all frequencies, or one for each.
+#'   Default 7. See Details.
+#' @param decim Whole number. Keep only every \code{decim}-th time point of the
+#'   result: points 1, 1 + \code{decim}, 1 + 2 * \code{decim}, and so on.
+#'   Default 1 keeps them all.
+#' @param reject_by_annotation Logical. If \code{TRUE} (default), a value that
+#'   depends on a sample inside an annotation whose description starts with
+#'   "bad" (any case) is set to \code{NA}. See Details.
+#' @param channels Character or numeric. Which rows are analysed: channel types
+#'   (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for every row),
+#'   channel names, or row numbers. Names and types are not mixed in one call.
+#' @param exclude Character or NULL. Channels to leave out although
+#'   \code{channels} picked them: channel names, and \code{"bads"} for the
+#'   channels in \code{input_obj$bads}. Default: nothing is left out (a channel
+#'   marked bad is still analysed).
+#' @param verbose Logical. Print a summary. Default: TRUE.
+#'
+#' @return An object of class 'eeg_tfr', a list with:
+#'   \describe{
+#'     \item{power}{Array, channels x frequencies x time points. The channel
+#'       names are its row names.}
+#'     \item{frequencies}{The frequencies in Hz, in the order given.}
+#'     \item{times}{The time of each kept time point, in seconds.}
+#'     \item{channels}{The channel names.}
+#'     \item{n_cycles}{The number of cycles of each frequency.}
+#'     \item{sampling_rate}{The sampling rate of the recording, in Hz.}
+#'     \item{decim}{The \code{decim} that was used.}
+#'     \item{method}{"morlet".}
+#'     \item{input_class}{"eeg".}
+#'   }
+#'
+#' @details
+#' For each frequency a Morlet wavelet, a short wave that fades in and out, is
+#' slid along every channel. The power at a time point is the squared size of
+#' the result there.
+#'
+#' \strong{Width of the wavelets.} At \eqn{f} Hz and \eqn{n} cycles the wavelet
+#' is a wave under a bell curve with a standard deviation of
+#' \eqn{n / (2 \pi f)} seconds. More cycles tell neighbouring frequencies apart
+#' better and neighbouring moments worse. With 7 cycles a 4 Hz wavelet is about
+#' 2.8 s long and a 30 Hz wavelet about 0.37 s. \code{n_cycles = freqs / 2}
+#' gives every wavelet the same width in time. No wavelet may be longer than
+#' the recording.
+#'
+#' \strong{What the numbers are.} The power is not in uV^2. Each wavelet is
+#' scaled so that the squared sizes of its samples add up to 2, so a wave of a
+#' given size gives a larger value the more samples its wavelet has: at lower
+#' frequencies, with more cycles and with a higher sampling rate. Compare values
+#' between moments, channels or recordings only at the same frequency, number of
+#' cycles and sampling rate.
+#'
+#' \strong{The ends of the recording.} Within half a wavelet of the start or the
+#' end, part of the wavelet has no signal under it, so those values are less
+#' reliable. They are not set to \code{NA}. The data are not filtered and their
+#' mean is not taken off, so data with a large offset or slow drift should be
+#' high-pass filtered first (\code{\link{eeg_bandpass}}): otherwise the values
+#' at the two ends can be far too large.
+#'
+#' \strong{Bad stretches.} With \code{reject_by_annotation = TRUE} a value is
+#' \code{NA} when its wavelet reaches a sample inside a bad annotation, so a low
+#' frequency (a long wavelet) loses more time around a stretch than a high one.
+#' All other values are what they would be without the annotation. The
+#' annotation's channel column is ignored: the stretch counts for every channel.
+#' An annotation of length 0, such as the "BAD_boundary" that
+#' \code{\link{eeg_concatenate}} puts at a join, covers no sample, so nothing is
+#' set to \code{NA} there, although wavelets that cross the join mix both sides.
+#'
+#' \strong{Unusable values.} A channel with \code{NA}, \code{NaN} or \code{Inf}
+#' outside the bad stretches is \code{NA} everywhere, with a warning.
+#'
+#' \strong{Size.} The result holds channels x frequencies x time points numbers
+#' of 8 bytes each. 64 channels, 27 frequencies and 10 minutes at 512 Hz are
+#' 4.2 GB. Use \code{decim}, fewer frequencies or fewer channels to make it
+#' smaller. \code{decim} only drops values after they are computed. It does not
+#' filter, so a large \code{decim} can miss fast changes.
+#'
+#' @examples
+#' \dontrun{
+#'   # Power from 4 to 30 Hz, with wavelets of 7 cycles
+#'   tfr <- eeg_tfr(eeg, freqs = 4:30)
+#'   dim(tfr$power)                  # channels x frequencies x time points
+#'
+#'   # The 10 Hz power of Cz over time
+#'   plot(tfr$times, tfr$power["Cz", tfr$frequencies == 10, ], type = "l")
+#'
+#'   # A smaller result: every 4th time point
+#'   tfr <- eeg_tfr(eeg, freqs = 4:30, decim = 4)
+#'
+#'   # The same width in time at every frequency
+#'   tfr <- eeg_tfr(eeg, freqs = 8:30, n_cycles = (8:30) / 2)
+#' }
+#'
+#' @seealso \code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}}
+#' @export
+eeg_tfr <- function(input_obj,
+                    freqs,
+                    n_cycles             = 7,
+                    decim                = 1,
+                    reject_by_annotation = TRUE,
+                    channels             = "eeg",
+                    exclude              = character(0),
+                    verbose              = TRUE) {
+  # ---- input checks ----
+  input_class <- class(input_obj)[1L]
+  if (input_class != "eeg") {
+    stop("eeg_tfr() takes continuous data, an object of class 'eeg'. Got: '",
+         input_class, "'. Epochs and averaged data are not built yet.",
+         call. = FALSE)
+  }
+  if (missing(freqs)) {
+    stop("Give the frequencies to analyse in 'freqs', for example ",
+         "freqs = 4:30.", call. = FALSE)
+  }
+  if (!is.numeric(decim) || length(decim) != 1L || !is.finite(decim) ||
+      decim < 1 || decim != round(decim)) {
+    stop("'decim' must be a whole number, 1 or more.", call. = FALSE)
+  }
+  if (!is.logical(reject_by_annotation) || length(reject_by_annotation) != 1L ||
+      is.na(reject_by_annotation)) {
+    stop("reject_by_annotation must be TRUE or FALSE.", call. = FALSE)
+  }
+
+  # One wavelet for each frequency (this also checks 'freqs' and 'n_cycles')
+  sr       <- input_obj$sampling_rate
+  wavelets <- .morlet_wavelets(sr, freqs, n_cycles)
+  if (any(freqs > sr / 2)) {
+    stop("'freqs' must not go above half the sampling rate (", sr / 2,
+         " Hz). Got ", max(freqs), " Hz.", call. = FALSE)
+  }
+
+  # ---- which channels ----
+  input_obj  <- .select_spectrum_channels(input_obj, channels, exclude,
+                                          "eeg_tfr", verbose)
+  data_mat   <- input_obj$data
+  chan_names <- input_obj$channels
+  n_ch       <- nrow(data_mat)
+  n_tp       <- ncol(data_mat)
+  n_f        <- length(freqs)
+  keep       <- seq(1L, n_tp, by = decim)    # the time points of the result
+
+  times <- input_obj$times
+  if (is.null(times)) times <- (seq_len(n_tp) - 1L) / sr
+
+  # ---- bad stretches ----
+  bad_mask <- rep(FALSE, n_tp)               # one TRUE/FALSE for each sample
+  if (reject_by_annotation) {
+    input_obj$times <- times
+    bad_mask <- .annotation_bad_mask(input_obj)
+  }
+  if (all(bad_mask)) {
+    stop("Every sample lies inside a 'bad' annotation, so nothing is left ",
+         "to analyse. Use reject_by_annotation = FALSE to keep all samples.",
+         call. = FALSE)
+  }
+
+  # A value depends on the samples up to half a wavelet before and after its
+  # time point. 'blank' (frequencies x kept time points) marks the values for
+  # which one of those samples is bad.
+  n_bad_so_far <- c(0, cumsum(bad_mask))     # bad samples before each point
+  blank <- matrix(FALSE, n_f, length(keep))
+  for (k in seq_len(n_f)) {
+    half       <- (length(wavelets[[k]]) - 1L) %/% 2L
+    first      <- pmax(keep - half, 1)       # first sample the value uses
+    last       <- pmin(keep + half, n_tp)    # last sample the value uses
+    blank[k, ] <- n_bad_so_far[last + 1] - n_bad_so_far[first] > 0
+  }
+
+  # A channel with NaN or Inf outside the bad stretches is NA everywhere
+  bad_ch <- .find_bad_channels(data_mat[, !bad_mask, drop = FALSE], chan_names)
+  # The samples inside the bad stretches are set to 0. No value that is kept
+  # uses them, and a NaN there would otherwise spread to the whole channel.
+  data_mat[, bad_mask] <- 0
+
+  if (verbose) {
+    longest <- max(lengths(wavelets))
+    cat("\n", strrep("=", 60), "\n", sep = "")
+    cat("Time-frequency, Morlet wavelets  [eeg]\n")
+    cat(strrep("=", 60), "\n")
+    cat("  Channels:          ", n_ch, "\n")
+    cat("  Signal length:     ", n_tp, "samples (", round(n_tp / sr, 2), "s)\n")
+    cat("  Frequencies:       ", n_f, "from", min(freqs), "to", max(freqs),
+        "Hz\n")
+    cat("  Longest wavelet:   ", longest, "samples (", round(longest / sr, 2),
+        "s)\n")
+    if (any(bad_mask)) {
+      cat("  Bad annotations:   ", sum(bad_mask), "of", n_tp, "samples (",
+          round(100 * mean(bad_mask), 1), "%)\n")
+      cat("  Set to NA:         ", round(100 * mean(blank), 1),
+          "% of the values of each channel\n")
+    }
+    cat("  Result:            ", n_ch, "x", n_f, "x", length(keep),
+        paste0("(", signif(8 * n_ch * n_f * length(keep) / 1e6, 3), " MB)"),
+        "\n")
+    cat(strrep("=", 60), "\n\n")
+  }
+
+  # ---- power, one channel at a time ----
+  power <- array(NA_real_, dim = c(n_ch, n_f, length(keep)),
+                 dimnames = list(chan_names, NULL, NULL))
+  for (i in setdiff(seq_len(n_ch), bad_ch)) {
+    coefs  <- .convolve_wavelets(data_mat[i, , drop = FALSE], wavelets, decim)
+    p      <- Mod(coefs)^2                   # power = squared size
+    dim(p) <- c(n_f, length(keep))
+    p[blank]     <- NA_real_
+    power[i, , ] <- p
+  }
+
+  nothing_left <- rowSums(!blank) == 0
+  if (any(nothing_left)) {
+    warning("No value is left for ",
+            paste(freqs[nothing_left], collapse = ", "), " Hz: every time ",
+            "point is within half a wavelet of a 'bad' annotation.",
+            call. = FALSE)
+  }
+
+  structure(
+    list(
+      power         = power,
+      frequencies   = freqs,
+      times         = times[keep],
+      channels      = chan_names,
+      n_cycles      = rep_len(n_cycles, n_f),
+      sampling_rate = sr,
+      decim         = decim,
+      method        = "morlet",
+      input_class   = input_class
+    ),
+    class = "eeg_tfr"
+  )
+}
+
+#' Print Method for eeg_tfr Objects
+#'
+#' Prints a short summary of a time-frequency result, as made by
+#' \code{\link{eeg_tfr}}, instead of all its numbers.
+#'
+#' @param x   An object of class 'eeg_tfr'.
+#' @param ... Additional arguments (unused).
+#' @return Invisibly returns x.
+#' @export
+print.eeg_tfr <- function(x, ...) {
+  # "4 to 30", or just "7" when all values are the same
+  from_to <- function(v) {
+    v <- round(v, 3)
+    if (min(v) == max(v)) paste(v[1L]) else paste(min(v), "to", max(v))
+  }
+
+  cat("\n")
+  cat(strrep("=", 60), "\n")
+  cat("EEG Time-Frequency Object\n")
+  cat(strrep("=", 60), "\n\n")
+
+  cat("Method:            ", toupper(x$method), "\n")
+  cat("Input class:       ", x$input_class, "\n")
+  cat("Channels:          ", length(x$channels), "\n")
+  cat("Frequencies:       ", length(x$frequencies),
+      paste0("(", from_to(x$frequencies), " Hz)"), "\n")
+  cat("Cycles:            ", from_to(x$n_cycles), "\n")
+  cat("Time points:       ", length(x$times),
+      paste0("(", from_to(x$times), " s)"), "\n")
+  cat("Sampling rate:     ", x$sampling_rate, "Hz\n")
+  cat("Decim:             ", x$decim, "\n")
+  cat("Power array:       ", paste(dim(x$power), collapse = " x "),
+      "(channels x frequencies x time points)\n")
+  cat("Missing values:    ", if (anyNA(x$power)) "yes" else "no", "\n")
+
+  cat("\n")
+  cat(strrep("=", 60), "\n\n")
+  invisible(x)
 }

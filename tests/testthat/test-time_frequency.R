@@ -9,12 +9,16 @@
 # signal. eeg_tfr_baseline() then compares the power with the power in a stretch
 # of time called the baseline. plot() draws a result as a picture.
 #
+# A second method, multitaper, is being added. Its wavelets are made by
+# .multitaper_wavelets().
+#
 # Functions tested:
 #   1. .morlet_wavelets()
 #   2. .convolve_wavelets()
 #   3. eeg_tfr() and print.eeg_tfr()
 #   4. eeg_tfr_baseline()
 #   5. plot.eeg_tfr()
+#   6. .multitaper_wavelets()
 #
 # Test suites for .morlet_wavelets():
 #   1. Input checks
@@ -59,10 +63,17 @@
 #  34. Colours and their limits
 #  35. Axes, marks and the page
 #  36. Reference numbers
+# Test suites for .multitaper_wavelets():
+#  37. Input checks
+#  38. The result that comes back
+#  39. Known answers
+#  40. zero_mean
+#  41. The number of cycles
+#  42. Reference numbers
 #
-# The reference numbers in suites 6, 10, 16, 21, 25, 31 and 36 (and the lengths
-# in suite 2) were measured with the reference implementation in Python, so no
-# test needs Python.
+# The reference numbers in suites 6, 10, 16, 21, 25, 31, 36 and 42 (and the
+# lengths in suite 2) were measured with the reference implementation in Python,
+# so no test needs Python.
 #
 # Author: Christos Dalamarinis
 # Date: Dec 2026
@@ -2296,4 +2307,331 @@ test_that("reference: what is drawn for the mean of two channels", {
   expect_true(got$ylog)
   expect_equal(got$usr[1:2], c(-0.5025, 1.5025))
   expect_equal(10^got$usr[3:4], c(3.8617409905715934, 41.69104049004842))
+})
+
+# ============================================================================
+# 37. .multitaper_wavelets(): input checks
+# ============================================================================
+
+# The internal helper, reached through the package namespace.
+multitaper <- eeganalysis:::.multitaper_wavelets
+
+# The window under a wavelet that was made without the shift: the wave is taken
+# out again, which must leave real numbers.
+window_of <- function(w, sfreq, f, n_cycles) {
+  t <- (seq_along(w) - 1) / sfreq
+  w * exp(-2i * pi * f * (t - n_cycles / f / 2))
+}
+
+# How often a series of numbers changes its sign (values that are practically 0
+# are passed over).
+sign_changes <- function(x) {
+  s <- sign(x[abs(x) > 1e-8 * max(abs(x))])
+  sum(diff(s) != 0)
+}
+
+test_that("a time_bandwidth that is not one number of 1.5 or more is refused", {
+  for (bad in list(1.4, 1, 0, -2, c(2, 3), NA_real_, Inf, "2", NULL)) {
+    expect_error(multitaper(256, 10, time_bandwidth = bad), "'time_bandwidth'")
+  }
+  expect_length(multitaper(256, 10, time_bandwidth = 1.5)$wavelets, 2)
+})
+
+test_that("the settings shared with the Morlet wavelets are checked", {
+  expect_error(multitaper(0, 10), "'sfreq'")
+  expect_error(multitaper(256, c(10, -1)), "'freqs'")
+  expect_error(multitaper(256, 10, n_cycles = 0), "'n_cycles'")
+  expect_error(multitaper(256, c(8, 10, 12), n_cycles = c(3, 5)),
+               "one number for each")
+  expect_error(multitaper(256, 10, zero_mean = NA), "'zero_mean'")
+})
+
+test_that("a window of 2 * time_bandwidth samples or fewer is refused", {
+  # 1 cycle at 128 Hz: 32 Hz is a window of 4 samples, 28 Hz one of 5
+  expect_error(multitaper(128, 32, n_cycles = 1), "too short at 32 Hz")
+  expect_length(multitaper(128, 28, n_cycles = 1)$wavelets[[1]][[1]], 5)
+  # every frequency whose window is too short is named, the others are not
+  expect_error(multitaper(128, c(10, 40, 50), n_cycles = 1),
+               "too short at 40, 50 Hz")
+})
+
+# ============================================================================
+# 38. .multitaper_wavelets(): the result that comes back
+# ============================================================================
+
+test_that("there are 2 * time_bandwidth - 1 tapers, rounded down", {
+  count <- function(nw) length(multitaper(256, 10, time_bandwidth = nw)$wavelets)
+  expect_identical(vapply(c(1.5, 2, 2.4, 2.5, 4), count, integer(1)),
+                   c(2L, 3L, 3L, 4L, 7L))
+  expect_length(multitaper(256, 10)$wavelets, 3)      # the default is 2
+})
+
+test_that("each taper holds one wavelet per frequency, in the order given", {
+  mt <- multitaper(256, c(30, 4, 10))
+  expect_named(mt, c("wavelets", "ratios"))
+  for (m in 1:3) {
+    expect_identical(lengths(mt$wavelets[[m]]), c(60L, 448L, 180L))
+    expect_true(is.complex(mt$wavelets[[m]][[1]]))
+    expect_identical(mt$wavelets[[m]][[2]],
+                     multitaper(256, 4)$wavelets[[m]][[1]])
+  }
+  expect_identical(mt$ratios[, 3], multitaper(256, 10)$ratios[, 1])
+})
+
+test_that("the ratios are one number for each taper and frequency", {
+  expect_identical(dim(multitaper(256, 10)$ratios), c(3L, 1L))
+  ratios <- multitaper(256, c(4, 10, 30), time_bandwidth = 4)$ratios
+  expect_identical(dim(ratios), c(7L, 3L))
+  expect_true(all(ratios > 0.9 & ratios <= 1))
+  expect_true(all(diff(ratios) < 0))     # each taper keeps to its band less well
+})
+
+test_that("the window is n_cycles / frequency seconds long, rounded up", {
+  len <- function(...) lengths(multitaper(...)$wavelets[[1]])
+  expect_identical(len(256, c(4, 10, 30)), c(448L, 180L, 60L))
+  expect_identical(len(250, 8), 219L)                  # 218.75: an odd number
+  expect_identical(len(1000, 4, n_cycles = 3), 750L)   # exactly 0.75 s
+  expect_identical(len(512, 30, n_cycles = 3), 52L)    # 51.2
+})
+
+test_that("the wavelets of one taper can be given to .convolve_wavelets()", {
+  mt  <- multitaper(256, c(4, 10))
+  x   <- matrix(sin(2 * pi * 10 * (0:1023) / 256), 1)
+  out <- eeganalysis:::.convolve_wavelets(x, mt$wavelets[[1]])
+  expect_identical(dim(out), c(1L, 2L, 1024L))
+  # a 10 Hz wave answers far more to the 10 Hz wavelet than to the 4 Hz one
+  expect_gt(Mod(out[1, 2, 512]), 20 * Mod(out[1, 1, 512]))
+})
+
+# ============================================================================
+# 39. .multitaper_wavelets(): known answers
+# ============================================================================
+
+test_that("the squared sizes of every multitaper wavelet add up to 2", {
+  sets <- list(multitaper(256, c(4, 10, 30)),
+               multitaper(250, 8, n_cycles = 2, time_bandwidth = 1.5),
+               multitaper(512, 30, time_bandwidth = 4, zero_mean = FALSE))
+  for (mt in sets) {
+    for (taper in mt$wavelets) {
+      for (w in taper) expect_equal(sum(Mod(w)^2), 2, tolerance = 1e-12)
+    }
+  }
+})
+
+test_that("each wavelet is a wave of its frequency under a real window", {
+  mt <- multitaper(1000, 10, time_bandwidth = 4, zero_mean = FALSE)
+  for (taper in mt$wavelets) {
+    expect_lt(max(abs(Im(window_of(taper[[1]], 1000, 10, 7)))), 1e-12)
+  }
+  # the first window is positive everywhere
+  expect_true(all(Re(window_of(mt$wavelets[[1]][[1]], 1000, 10, 7)) > 0))
+})
+
+test_that("the wave is at the start of its cycle in the middle of the window", {
+  # 10 Hz, 7 cycles, 1000 Hz sampling: half a window is 350 samples
+  w <- multitaper(1000, 10, zero_mean = FALSE)$wavelets[[1]][[1]]
+  expect_lt(abs(Arg(w[351])), 1e-10)
+  expect_equal(Arg(w[351 + 25]), pi / 2, tolerance = 1e-10)   # a quarter turn on
+})
+
+test_that("window number m changes its sign m - 1 times", {
+  mt <- multitaper(512, 8, time_bandwidth = 4, zero_mean = FALSE)
+  changes <- vapply(mt$wavelets, function(taper) {
+    sign_changes(Re(window_of(taper[[1]], 512, 8, 7)))
+  }, numeric(1))
+  expect_equal(changes, 0:6)
+})
+
+test_that("a window is a symmetric one of n + 1 points without the last", {
+  for (setting in list(c(256, 10), c(250, 8))) {       # 180 and 219 samples
+    for (taper in multitaper(setting[1], setting[2], zero_mean = FALSE)$wavelets) {
+      size <- Mod(taper[[1]])
+      expect_equal(size[-1], rev(size[-1]), tolerance = 1e-10)
+    }
+  }
+})
+
+test_that("the windows are very nearly at right angles to each other", {
+  mt <- multitaper(512, 8, time_bandwidth = 4, zero_mean = FALSE)
+  w  <- sapply(mt$wavelets, function(taper) taper[[1]])   # samples x tapers
+  overlap <- Mod(crossprod(Conj(w), w)) / 2
+  expect_lt(max(overlap[upper.tri(overlap)]), 0.01)
+})
+
+# ============================================================================
+# 40. .multitaper_wavelets(): zero_mean
+# ============================================================================
+
+test_that("with zero_mean the samples of every taper add up to nearly nothing", {
+  shifted <- multitaper(256, 10, n_cycles = 2)$wavelets
+  plain   <- multitaper(256, 10, n_cycles = 2, zero_mean = FALSE)$wavelets
+  for (m in 1:3) expect_lt(Mod(sum(shifted[[m]][[1]])), 1e-12)
+  # without it the first taper's samples add up to about 0.06
+  expect_gt(Mod(sum(plain[[1]][[1]])), 0.01)
+})
+
+test_that("multitaper wavelets have zero_mean unless it is switched off", {
+  expect_identical(multitaper(256, 10), multitaper(256, 10, zero_mean = TRUE))
+  expect_false(identical(multitaper(256, 10),
+                         multitaper(256, 10, zero_mean = FALSE)))
+})
+
+test_that("the mean is taken off the finished wavelet, which is scaled again", {
+  shifted <- multitaper(256, 10, n_cycles = 2)$wavelets
+  plain   <- multitaper(256, 10, n_cycles = 2, zero_mean = FALSE)$wavelets
+  for (m in 1:3) {
+    by_hand <- plain[[m]][[1]] - mean(plain[[m]][[1]])
+    by_hand <- by_hand / sqrt(sum(Mod(by_hand)^2) / 2)
+    expect_lt(gap(shifted[[m]][[1]], by_hand), 1e-12)
+  }
+})
+
+# ============================================================================
+# 41. .multitaper_wavelets(): the number of cycles
+# ============================================================================
+
+test_that("each frequency can have its own number of cycles for its window", {
+  mt <- multitaper(250, c(8, 13), n_cycles = c(3, 5))
+  expect_identical(lengths(mt$wavelets[[1]]), c(94L, 97L))
+  expect_identical(mt$wavelets[[2]][[2]],
+                   multitaper(250, 13, n_cycles = 5)$wavelets[[2]][[1]])
+})
+
+test_that("one number of cycles gives every window that many", {
+  expect_identical(multitaper(256, c(8, 12), n_cycles = 3),
+                   multitaper(256, c(8, 12), n_cycles = c(3, 3)))
+})
+
+# ============================================================================
+# 42. .multitaper_wavelets(): reference numbers
+# ============================================================================
+# For each setting: the ratios of the tapers, the length, and the samples at the
+# first position, the tenth, the middle, 7 after it and the last. Disturbing the
+# arithmetic inside the taper function by relative amounts of 1e-16 to 1e-14
+# moved these samples by at most 2.3e-12, so a tolerance of 1e-10 leaves room
+# for rounding on another computer.
+
+# Chosen samples of one wavelet against the reference numbers.
+expect_taper <- function(w, n, at, re, im) {
+  expect_length(w, n)
+  expect_lt(max(abs(Re(w[at]) - re)), 1e-10)
+  expect_lt(max(abs(Im(w[at]) - im)), 1e-10)
+}
+
+test_that("reference: 256 Hz, 10 Hz, 7 cycles, 3 tapers", {
+  mt <- multitaper(256, 10)
+  expect_lt(max(abs(mt$ratios[, 1] -
+    c(0.9999428717590041, 0.9975647091472079, 0.9594132712412556))), 1e-10)
+  at <- c(1, 10, 90, 97, 180)
+  expect_taper(mt$wavelets[[1]][[1]], 180, at,
+    c(-0.003103063522591107, 0.00581934823684411, 0.1716264634601769,
+      -8.36559951218328e-05, -0.0036612835806371226),
+    c(-9.891539051520332e-06, -0.007969171366508819, -0.025480681678780585,
+      0.17155141367598087, 0.0001658660338732006))
+  expect_taper(mt$wavelets[[2]][[1]], 180, at,
+    c(-0.018061678299275633, 0.02479648636626442, 0.006236696786012987,
+      2.411460115865227e-05, 0.020312394936707556),
+    c(0.0007753166617908521, -0.03262636003031968, -0.00014623285176264253,
+      -0.03651074634770877, -0.00022138263833446038))
+  expect_taper(mt$wavelets[[3]][[1]], 180, at,
+    c(-0.06695578727094163, 0.0626059068791178, -0.10959337201596667,
+      -0.0005714118988291842, -0.07137075658825522),
+    c(-9.260299476284673e-05, -0.08527735623941768, 0.01607927712257895,
+      -0.10403465015823977, 0.0033855457755712875))
+})
+
+test_that("reference: 250 Hz, 8 Hz, 7 cycles, a window of odd length", {
+  mt <- multitaper(250, 8)
+  expect_lt(max(abs(mt$ratios[, 1] -
+    c(0.9999428335188109, 0.9975637396642568, 0.959405863158154))), 1e-10)
+  at <- c(1, 10, 109, 116, 219)
+  expect_taper(mt$wavelets[[1]][[1]], 219, at,
+    c(-0.0027777609994668337, 0.001694485469757168, 0.15136530374572435,
+      0.06652069906743262, -0.0031560994113188326),
+    c(-2.401840723603252e-06, -0.007306013185134405, -0.04297224045116485,
+      0.14153817841997945, 0.00046451865527719007))
+  expect_taper(mt$wavelets[[3]][[1]], 219, at,
+    c(-0.06056844544192163, 0.02049361893478714, -0.09679934161738246,
+      -0.04193155331285941, -0.06320716140347314),
+    c(-2.5175904872762632e-05, -0.08721309139810861, 0.02723265403980834,
+      -0.08758662349519726, 0.009468489857861249))
+})
+
+test_that("reference: 512 Hz, 30 Hz, 3 cycles, 2 tapers, without the shift", {
+  mt <- multitaper(512, 30, n_cycles = 3, time_bandwidth = 1.5,
+                   zero_mean = FALSE)
+  expect_length(mt$wavelets, 2)
+  expect_lt(max(abs(mt$ratios[, 1] -
+    c(0.9989027851127871, 0.96872718010228))), 1e-10)
+  at <- c(1, 10, 26, 33, 52)
+  expect_taper(mt$wavelets[[1]][[1]], 52, at,
+    c(-0.022645054609987218, 0.12055916343931884, 0.28814337647861077,
+      -0.18928154765258112, -0.030151748304481335),
+    c(-8.319658093391359e-18, 0.020918999277171873, -0.06470475894826488,
+      0.18928154765258148, 0.002224126573088071))
+  expect_taper(mt$wavelets[[2]][[1]], 52, at,
+    c(-0.1030196419962949, 0.24243360640614156, 0.02963280244703244,
+      0.11847595163179998, 0.12117078724799082),
+    c(-3.784880244602064e-17, 0.04206622120204802, -0.0066542683115921545,
+      -0.11847595163180022, -0.008938094238475814))
+})
+
+test_that("reference: 1000 Hz, 4 Hz, 3 cycles, 7 tapers", {
+  mt <- multitaper(1000, 4, n_cycles = 3, time_bandwidth = 4)
+  expect_lt(max(abs(mt$ratios[, 1] -
+    c(0.9999999997057045, 0.9999999723395143, 0.9999987906256845,
+      0.9999675698254714, 0.9994102703058826, 0.99250599734312,
+      0.9366581364238499))), 1e-10)
+  at <- c(1, 10, 375, 382, 750)
+  expect_taper(mt$wavelets[[1]][[1]], 750, at,
+    c(-0.0006957896698454538, -0.000707505785084188, 0.10166290795541276,
+      0.10038519964234853, -0.000696727812918071),
+    c(-1.6640300280315084e-15, -3.8099286624520896e-06, -0.0025729748037105174,
+      0.015358516559869528, 1.452315753986226e-07))
+  expect_taper(mt$wavelets[[4]][[1]], 750, at,
+    c(-0.001515351776918705, -0.0031095413227647598, -0.001615329134137021,
+      0.009567898961786366, 0.0016745852225152928),
+    c(-0.01947021820584108, -0.020186291774726382, -0.019429561148223775,
+      -0.01801668379957738, -0.019512263128178414))
+  expect_taper(mt$wavelets[[7]][[1]], 750, at,
+    c(-0.036380894308098155, -0.04837020886628004, -0.03152221268165711,
+      -0.030122878269841193, -0.037931871022977987),
+    c(-1.7753211537506629e-15, -0.015495997299971953, 0.0012691433725986446,
+      -0.007458865209641518, 0.0014302695838595116))
+})
+
+test_that("reference: 256 Hz, 10 Hz, 2 cycles, where the shift is large", {
+  mt <- multitaper(256, 10, n_cycles = 2)
+  expect_lt(max(abs(mt$ratios[, 1] -
+    c(0.9999441236472008, 0.9975966013193882, 0.959657898897682))), 1e-10)
+  at <- c(1, 10, 26, 33, 52)
+  expect_taper(mt$wavelets[[1]][[1]], 52, at,
+    c(0.005822708741651436, -0.05557515135618461, 0.3150071982079479,
+      -0.0010959419403065531, 0.010113196182313443),
+    c(-9.48364824871909e-05, 0.07336187394498025, -0.04698430794035129,
+      0.278177354965191, -0.0006455061270823712))
+  expect_taper(mt$wavelets[[3]][[1]], 52, at,
+    c(0.1876744909975503, -0.12147821555503711, -0.15504255061268604,
+      0.050137265584100595, 0.21682308425641603),
+    c(0.005198594154500183, 0.2365952836085517, 0.0356341448129872,
+      -0.0750264283086804, -0.002990155018115511))
+})
+
+test_that("reference: two frequencies with their own numbers of cycles", {
+  mt <- multitaper(250, c(8, 13), n_cycles = c(3, 5), time_bandwidth = 2.5)
+  expect_lt(max(abs(mt$ratios - cbind(
+    c(0.9999972266646114, 0.9998446164969529, 0.996238792450344,
+      0.9522613299753684),
+    c(0.9999972241020119, 0.9998445192985547, 0.9962373841859259,
+      0.9522530874919516)))), 1e-10)
+  expect_taper(mt$wavelets[[4]][[1]], 94, c(1, 10, 47, 54, 94),
+    c(-0.11235359230248258, 0.05388650211319059, -0.01985202358934554,
+      0.03842714409184644, 0.12925476774970637),
+    c(0.010074152046095209, -0.20740123182756875, 0.013772445262179665,
+      0.11625354812544827, -0.009421427248814323))
+  expect_taper(mt$wavelets[[4]][[2]], 97, c(1, 10, 48, 55, 97),
+    c(-0.1110671090502325, 0.21445417720207652, -0.028149904667490237,
+      -0.03589021102069504, 0.12683568223652844),
+    c(0.007447009887486704, -0.036239698130370285, 0.017822291056530545,
+      0.10182147069313319, 0.0010717196365784434))
 })

@@ -15,9 +15,11 @@
 # epochs, .tfr_epochs() averages over the trials. Averaged data goes through it
 # too, with each condition counting as a single trial.
 #
-# A second method, multitaper, is being added. It looks at every moment through
-# several differently shaped windows ("tapers") and averages what they give. Its
-# wavelets are made by .multitaper_wavelets(). eeg_tfr() does not use them yet.
+# A second method, multitaper, looks at every moment through several differently
+# shaped windows ("tapers") and puts what they give together. Its wavelets are
+# made by .multitaper_wavelets(), and .tfr_wavelets() hands eeg_tfr() those of
+# either method in one form. So far eeg_tfr() uses multitaper for continuous
+# data only.
 #
 # The result can then be given to eeg_tfr_baseline(), which compares the power
 # with the power in a stretch of time called the baseline. It works on one array
@@ -217,6 +219,24 @@
   )
 }
 
+# The wavelets of either method in one form (plain comments, no help page):
+#   tapers   a list with one element for each taper, each a list with one
+#            wavelet for each frequency. Morlet has a single "taper".
+#   weights  a matrix, tapers x frequencies: what the squared sizes that a
+#            taper gives are multiplied by before they are added up. Morlet:
+#            1. Multitaper: 2 * its ratio / the sum of the ratios of that
+#            frequency, so that a taper that keeps better to its frequency band
+#            counts more.
+.tfr_wavelets <- function(sfreq, freqs, n_cycles, method, time_bandwidth) {
+  if (method == "morlet") {
+    return(list(tapers  = list(.morlet_wavelets(sfreq, freqs, n_cycles)),
+                weights = matrix(1, 1L, length(freqs))))
+  }
+  made <- .multitaper_wavelets(sfreq, freqs, n_cycles, time_bandwidth)
+  list(tapers  = made$wavelets,
+       weights = 2 * sweep(made$ratios, 2L, colSums(made$ratios), "/"))
+}
+
 #' Slide Wavelets Along a Signal
 #'
 #' Convolves every channel of \code{data} with every wavelet and keeps the part
@@ -361,7 +381,7 @@
   list(power = power, itc = itc)
 }
 
-#' Time-Frequency Analysis With Morlet Wavelets
+#' Time-Frequency Analysis With Morlet Wavelets or Multitaper
 #'
 #' Gives the power of every channel at every frequency in \code{freqs} and at
 #' every time point: not only which frequencies are in the signal, but also
@@ -375,9 +395,9 @@
 #'   \code{\link{average_epochs}}).
 #' @param freqs Numeric vector. The frequencies to analyse, in Hz, each above 0
 #'   and at most half the sampling rate. There is no default.
-#' @param n_cycles Numeric. The width of the wavelets, counted in cycles of
-#'   their own frequency: one number for all frequencies, or one for each.
-#'   Default 7. See Details.
+#' @param n_cycles Numeric. The width of the Morlet wavelets, or for multitaper
+#'   the length of the window, counted in cycles of their own frequency: one
+#'   number for all frequencies, or one for each. Default 7. See Details.
 #' @param decim Whole number. Keep only every \code{decim}-th time point of the
 #'   result: points 1, 1 + \code{decim}, 1 + 2 * \code{decim}, and so on.
 #'   Default 1 keeps them all.
@@ -397,6 +417,12 @@
 #'   \code{channels} picked them: channel names, and \code{"bads"} for the
 #'   channels in \code{input_obj$bads}. Default: nothing is left out (a channel
 #'   marked bad is still analysed).
+#' @param method Character. \code{"morlet"} (default) or \code{"multitaper"}.
+#'   Multitaper takes continuous data only, so far. See Details.
+#' @param time_bandwidth Numeric or NULL. Only for \code{method =
+#'   "multitaper"}: the time-bandwidth product NW, 1.5 or more, with the same
+#'   meaning as in \code{\link{eeg_multitaper}}. \code{NULL} (default) means 2,
+#'   which gives 3 tapers. See Details.
 #' @param verbose Logical. Print a summary. Default: TRUE.
 #'
 #' @return An object of class 'eeg_tfr', a list with:
@@ -412,7 +438,9 @@
 #'     \item{n_cycles}{The number of cycles of each frequency.}
 #'     \item{sampling_rate}{The sampling rate of the recording, in Hz.}
 #'     \item{decim}{The \code{decim} that was used.}
-#'     \item{method}{"morlet".}
+#'     \item{method}{"morlet" or "multitaper".}
+#'     \item{time_bandwidth, n_tapers}{Multitaper only. The
+#'       \code{time_bandwidth} that was used and the number of tapers.}
 #'     \item{input_class}{"eeg", "eeg_epochs" or "eeg_evoked".}
 #'     \item{itc}{Epochs only. Inter-trial coherence, a list like \code{power},
 #'       with numbers from 0 to 1.}
@@ -422,9 +450,24 @@
 #'   }
 #'
 #' @details
-#' For each frequency a Morlet wavelet, a short wave that fades in and out, is
-#' slid along every channel. The power at a time point is the squared size of
-#' the result there.
+#' With \code{method = "morlet"}, for each frequency a Morlet wavelet, a short
+#' wave that fades in and out, is slid along every channel. The power at a time
+#' point is the squared size of the result there.
+#'
+#' \strong{Multitaper.} With \code{method = "multitaper"} each frequency has
+#' several wavelets of the same length instead of one: a wave multiplied by
+#' differently shaped windows, the tapers. There are
+#' \code{floor(2 * time_bandwidth - 1)} of them. The squared sizes that they
+#' give are added up, a taper counting more the better it keeps to its frequency
+#' band, and the sum is multiplied by 2. Putting several tapers together gives
+#' a less noisy result than a single window of the same length, and mixes the
+#' frequencies within a band about
+#' \eqn{2 \cdot NW \cdot f / n}{2 * NW * f / n} Hz wide, where \eqn{NW} is
+#' \code{time_bandwidth} and \eqn{n} the number of cycles. The window is
+#' \eqn{n / f} seconds long, shorter than the Morlet wavelet of the same number
+#' of cycles. Because of the way the windows are cut, a value belongs to a
+#' moment half a sample to one sample before its time point. So far this method
+#' takes continuous data only.
 #'
 #' \strong{Epochs.} The power is worked out for every trial on its own and then
 #' averaged over the trials of a condition. This keeps activity that starts at a
@@ -452,8 +495,8 @@
 #' left. What is left of the noise is larger the fewer trials an average has, so
 #' compare conditions with similar numbers of trials.
 #'
-#' \strong{Width of the wavelets.} At \eqn{f} Hz and \eqn{n} cycles the wavelet
-#' is a wave under a bell curve with a standard deviation of
+#' \strong{Width of the wavelets.} At \eqn{f} Hz and \eqn{n} cycles the Morlet
+#' wavelet is a wave under a bell curve with a standard deviation of
 #' \eqn{n / (2 \pi f)} seconds. More cycles tell neighbouring frequencies apart
 #' better and neighbouring moments worse. With 7 cycles a 4 Hz wavelet is about
 #' 2.8 s long and a 30 Hz wavelet about 0.37 s. \code{n_cycles = freqs / 2}
@@ -465,7 +508,9 @@
 #' given size gives a larger value the more samples its wavelet has: at lower
 #' frequencies, with more cycles and with a higher sampling rate. Compare values
 #' between moments, channels or recordings only at the same frequency, number of
-#' cycles and sampling rate.
+#' cycles and sampling rate. On the same noise, multitaper power is about twice
+#' the Morlet power, so do not compare values of the two methods, or of
+#' different \code{time_bandwidth}.
 #'
 #' \strong{The ends.} Within half a wavelet of the start or the end of the
 #' recording, of each epoch or of an average, part of the wavelet has no signal
@@ -517,6 +562,11 @@
 #'   # A smaller result: every 4th time point
 #'   tfr <- eeg_tfr(eeg, freqs = 4:30, decim = 4)
 #'
+#'   # Multitaper (continuous data): 3 tapers, or 7 with a wider band
+#'   tfr <- eeg_tfr(eeg, freqs = 4:30, method = "multitaper")
+#'   tfr <- eeg_tfr(eeg, freqs = 4:30, method = "multitaper",
+#'                  time_bandwidth = 4)
+#'
 #'   # The same width in time at every frequency
 #'   tfr <- eeg_tfr(eeg, freqs = 8:30, n_cycles = (8:30) / 2)
 #'
@@ -545,9 +595,12 @@ eeg_tfr <- function(input_obj,
                     by                   = c("event_type", "all"),
                     channels             = "eeg",
                     exclude              = character(0),
+                    method               = c("morlet", "multitaper"),
+                    time_bandwidth       = NULL,
                     verbose              = TRUE) {
   # ---- input checks ----
   by          <- match.arg(by)
+  method      <- match.arg(method)
   input_class <- class(input_obj)[1L]
   if (!input_class %in% c("eeg", "eeg_epochs", "eeg_evoked")) {
     stop("eeg_tfr() takes continuous data (class 'eeg'), epochs (class ",
@@ -580,10 +633,25 @@ eeg_tfr <- function(input_obj,
       is.na(reject_by_annotation)) {
     stop("reject_by_annotation must be TRUE or FALSE.", call. = FALSE)
   }
+  if (method == "morlet" && !is.null(time_bandwidth)) {
+    stop("'time_bandwidth' is only used with method = \"multitaper\".",
+         call. = FALSE)
+  }
+  if (method == "multitaper") {
+    if (input_class != "eeg") {
+      stop("method = \"multitaper\" takes continuous data (class 'eeg') only ",
+           "so far. Use method = \"morlet\" for epochs and averaged data.",
+           call. = FALSE)
+    }
+    if (is.null(time_bandwidth)) time_bandwidth <- 2
+  }
 
-  # One wavelet for each frequency (this also checks 'freqs' and 'n_cycles')
+  # The wavelets of each frequency (this also checks 'freqs', 'n_cycles' and
+  # 'time_bandwidth')
   sr       <- input_obj$sampling_rate
-  wavelets <- .morlet_wavelets(sr, freqs, n_cycles)
+  made     <- .tfr_wavelets(sr, freqs, n_cycles, method, time_bandwidth)
+  # every taper of a frequency has the same length, so one set shows the lengths
+  wavelets <- made$tapers[[1L]]
   if (any(freqs > sr / 2)) {
     stop("'freqs' must not go above half the sampling rate (", sr / 2,
          " Hz). Got ", max(freqs), " Hz.", call. = FALSE)
@@ -715,15 +783,19 @@ eeg_tfr <- function(input_obj,
          call. = FALSE)
   }
 
-  # A value depends on the samples up to half a wavelet before and after its
-  # time point. 'blank' (frequencies x kept time points) marks the values for
-  # which one of those samples is bad.
+  # A value depends on the samples around its time point that its wavelet covers.
+  # 'blank' (frequencies x kept time points) marks the values for which one of
+  # those samples is bad.
   n_bad_so_far <- c(0, cumsum(bad_mask))     # bad samples before each point
   blank <- matrix(FALSE, n_f, length(keep))
   for (k in seq_len(n_f)) {
-    half       <- (length(wavelets[[k]]) - 1L) %/% 2L
-    first      <- pmax(keep - half, 1)       # first sample the value uses
-    last       <- pmin(keep + half, n_tp)    # last sample the value uses
+    len    <- length(wavelets[[k]])
+    # as .convolve_wavelets() lines the result up with the signal: with an even
+    # number of samples, one more is used before the time point than after it
+    after  <- (len - 1L) %/% 2L
+    before <- len - 1L - after
+    first  <- pmax(keep - before, 1)         # first sample the value uses
+    last   <- pmin(keep + after, n_tp)       # last sample the value uses
     blank[k, ] <- n_bad_so_far[last + 1] - n_bad_so_far[first] > 0
   }
 
@@ -736,7 +808,9 @@ eeg_tfr <- function(input_obj,
   if (verbose) {
     longest <- max(lengths(wavelets))
     cat("\n", strrep("=", 60), "\n", sep = "")
-    cat("Time-frequency, Morlet wavelets  [eeg]\n")
+    cat("Time-frequency, ",
+        if (method == "morlet") "Morlet wavelets" else "multitaper",
+        "  [eeg]\n", sep = "")
     cat(strrep("=", 60), "\n")
     cat("  Channels:          ", n_ch, "\n")
     cat("  Signal length:     ", n_tp, "samples (", round(n_tp / sr, 2), "s)\n")
@@ -744,6 +818,10 @@ eeg_tfr <- function(input_obj,
         "Hz\n")
     cat("  Longest wavelet:   ", longest, "samples (", round(longest / sr, 2),
         "s)\n")
+    if (method == "multitaper") {
+      cat("  Tapers:            ", length(made$tapers),
+          paste0("(time_bandwidth ", time_bandwidth, ")"), "\n")
+    }
     if (any(bad_mask)) {
       cat("  Bad annotations:   ", sum(bad_mask), "of", n_tp, "samples (",
           round(100 * mean(bad_mask), 1), "%)\n")
@@ -760,9 +838,15 @@ eeg_tfr <- function(input_obj,
   power <- array(NA_real_, dim = c(n_ch, n_f, length(keep)),
                  dimnames = list(chan_names, NULL, NULL))
   for (i in setdiff(seq_len(n_ch), bad_ch)) {
-    coefs  <- .convolve_wavelets(data_mat[i, , drop = FALSE], wavelets, decim)
-    p      <- Mod(coefs)^2                   # power = squared size
-    dim(p) <- c(n_f, length(keep))
+    # power = squared size; for multitaper, added up over the tapers
+    p <- 0
+    for (m in seq_along(made$tapers)) {
+      coefs <- .convolve_wavelets(data_mat[i, , drop = FALSE],
+                                  made$tapers[[m]], decim)
+      squared      <- Mod(coefs)^2
+      dim(squared) <- c(n_f, length(keep))
+      p <- p + made$weights[m, ] * squared   # one weight for each frequency
+    }
     p[blank]     <- NA_real_
     power[i, , ] <- p
   }
@@ -775,7 +859,7 @@ eeg_tfr <- function(input_obj,
             call. = FALSE)
   }
 
-  structure(
+  out <- structure(
     list(
       power         = power,
       frequencies   = freqs,
@@ -784,11 +868,16 @@ eeg_tfr <- function(input_obj,
       n_cycles      = rep_len(n_cycles, n_f),
       sampling_rate = sr,
       decim         = decim,
-      method        = "morlet",
+      method        = method,
       input_class   = input_class
     ),
     class = "eeg_tfr"
   )
+  if (method == "multitaper") {
+    out$time_bandwidth <- time_bandwidth
+    out$n_tapers       <- length(made$tapers)
+  }
+  out
 }
 
 # Baseline correction of one power array (plain comments, no help page).
@@ -1383,6 +1472,10 @@ print.eeg_tfr <- function(x, ...) {
   cat("Frequencies:       ", length(x$frequencies),
       paste0("(", from_to(x$frequencies), " Hz)"), "\n")
   cat("Cycles:            ", from_to(x$n_cycles), "\n")
+  if (!is.null(x$n_tapers)) {                       # multitaper only
+    cat("Tapers:            ", x$n_tapers,
+        paste0("(time_bandwidth ", x$time_bandwidth, ")"), "\n")
+  }
   cat("Time points:       ", length(x$times),
       paste0("(", from_to(x$times), " s)"), "\n")
   cat("Sampling rate:     ", x$sampling_rate, "Hz\n")

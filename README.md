@@ -48,6 +48,7 @@ Version 0.0.0.9000 — under active development. Currently reads BioSemi `.bdf` 
 | EOG regression (fast alternative to ICA for eye artifacts; continuous and epoched data) | `fit_eog_regression()`, `apply_eog_regression()`, `subtract_evoked()` | ✅ |
 | Epoching & visualization | `epoch_eeg()`, `plot_epochs()` | ✅ |
 | Spectral analysis (amplitude, power and phase by FFT; power per Hz by Welch's method or by multitaper; power in the delta, theta, alpha, beta and gamma bands or in bands of your own; continuous, epoched and evoked data; brain channels by default, with `channels` and `exclude` to choose others; "bad" stretches left out of the Welch and multitaper estimates) | `eeg_fft()`, `eeg_psd_welch()`, `eeg_multitaper()`, `eeg_band_power()` | ✅ |
+| Time-frequency analysis (power of each channel at each frequency and each moment, by Morlet wavelets; continuous data, where values that depend on a "bad" stretch are set to `NA`, epochs, with the average power and the inter-trial coherence of each condition, and averaged data, with the power of each condition's average; baseline correction of the power, as a difference, ratio, percent change or z-score; a picture of time against frequency) | `eeg_tfr()`, `eeg_tfr_baseline()`, `plot()` | ⚠️ in development |
 | Hilbert transform (amplitude envelope or phase of each channel; continuous and epoched data) | `apply_hilbert()` | ✅ |
 | Topography & montage | `plot_topography()`, `create_montage()`, `read_custom_montage()` | ✅ |
 | Current source density (reference-free surface Laplacian; continuous and epoched data) | `compute_csd()` | ✅ |
@@ -123,6 +124,19 @@ epochs <- epoch_eeg(eeg_data, events = c(1, 2), tmin = -0.2, tmax = 0.8)
 psd        <- eeg_psd_welch(eeg_data)                     # power per Hz of the brain channels
 bands      <- eeg_band_power(eeg_data, exclude = "bads")  # delta, theta, alpha, beta, gamma; channels marked bad left out
 everything <- eeg_psd_welch(eeg_data, channels = "all")   # every row, the eye and trigger rows too
+```
+
+### Look at when the frequencies appear
+
+``` r
+tfr <- eeg_tfr(eeg_data, freqs = 4:30, decim = 4)                   # power: channels x frequencies x times; high-pass filter first
+plot(tfr$times, tfr$power[1, tfr$frequencies == 10, ], type = "l")   # 10 Hz power of the first channel over time
+
+long_epochs <- epoch_eeg(eeg_data, events = c(1, 2), tmin = -1.5, tmax = 2.5)   # long enough for the 4 Hz wavelet
+tfr_epochs  <- eeg_tfr(long_epochs, freqs = 4:30, decim = 4)                    # power and inter-trial coherence, one array per condition
+tfr_evoked  <- eeg_tfr(average_epochs(long_epochs), freqs = 4:30, decim = 4)    # power of each average: only what is locked to the event
+tfr_change  <- eeg_tfr_baseline(tfr_epochs, c(-0.8, -0.3), mode = "logratio")  # power compared with the time before the event
+plot(tfr_change, channels = 1)                                                  # picture of the first channel: time against frequency, one panel per condition
 ```
 
 ## Contributing
@@ -284,6 +298,12 @@ eeganalysis
 │   │   ├── eeg_band_power()                 ← Power in delta, theta, alpha, beta, gamma or your own bands: total or average, absolute or relative
 │   │   └── print.eeg_spectrum()             ← Display spectrum object nicely
 │   │
+│   ├── time_frequency.R                     ← Time-frequency analysis: when each frequency appears (continuous, epoched and averaged data)
+│   │   ├── eeg_tfr()                        ← Power at each frequency and moment, by Morlet wavelets; for epochs also inter-trial coherence
+│   │   ├── eeg_tfr_baseline()               ← Power compared with a baseline: difference, ratio, percent change or z-score
+│   │   ├── plot.eeg_tfr()                   ← Picture of a result: time against frequency, the value as a colour
+│   │   └── print.eeg_tfr()                  ← Display time-frequency object nicely
+│   │
 │   ├── hilbert.R                            ← Hilbert transform (envelope and phase)
 │   │   └── apply_hilbert()                  ← Replace channels by their envelope or phase (continuous or epoched)
 │   │
@@ -295,7 +315,7 @@ eeganalysis
 │   │
 │   └── imports.R                            ← Centralized @importFrom declarations
 │
-├── man/                                     ← Auto-generated help files (214, one per exported/internal function)
+├── man/                                     ← Auto-generated help files (218, one per exported/internal function)
 │   ├── new_eeg.Rd
 │   ├── read_bdf_native.Rd
 │   ├── find_bad_channels.Rd
@@ -304,7 +324,7 @@ eeganalysis
 │   ├── apply_ica.Rd
 │   └── ...Rd                                ← Remaining help files
 │
-├── tests/testthat/                          ← Unit tests (testthat, one file per module, 49 total)
+├── tests/testthat/                          ← Unit tests (testthat, one file per module, 50 total)
 │   ├── test-read_bdf_native.R
 │   ├── test-ica1.R
 │   ├── test-bad_channels.R

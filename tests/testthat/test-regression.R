@@ -880,6 +880,44 @@ test_that("reapply_baseline puts the target channels' baseline average back near
   expect_lt(bl_avg(with_rebl$data), 1e-8)          # and is corrected exactly with it
 })
 
+test_that("reapply_baseline averages the samples inside the window only", {
+  # 256 Hz, epochs of samples -26 to 77: -0.1 s lies between samples -26 and
+  # -25, closer to -26, which is before the window and so not part of it
+  fx <- make_eog_epoch_fixture(n_trials = 40, n_times = 104, sampling_rate = 256,
+                               tmin = -26 / 256, tmax = 77 / 256, seed = 23)
+  fx$epochs$baseline <- c(-0.1, 0)
+  m <- fit_eog_regression(fx$epochs)
+  out <- apply_eog_regression(m, fx$epochs)
+
+  bl_avg <- function(idx) max(abs(apply(out$data[1:6, idx, , drop = FALSE], c(1, 3), mean)))
+  expect_lt(bl_avg(2:27), 1e-9)                    # samples -25 to 0
+  expect_gt(bl_avg(1:27), 1e-3)                    # samples -26 to 0
+
+  # and at the other end: 0.1 s lies between samples 25 and 26, closer to 26
+  fx$epochs$baseline <- c(-0.05, 0.1)
+  out <- apply_eog_regression(m, fx$epochs)
+  expect_lt(bl_avg(15:52), 1e-9)                   # samples -12 to 25
+  expect_gt(bl_avg(15:53), 1e-3)                   # samples -12 to 26
+})
+
+test_that("reapply_baseline keeps a sample on an end in spite of computer rounding", {
+  times <- (-20:20) / 1000
+  data  <- array(as.numeric(-20:20), c(1, 41, 1))  # value = number of the sample
+  end   <- 0.12 - 0.1                              # a hair below 0.02
+  out <- eeganalysis:::.reapply_baseline(data, 1, times, c(0, end), "mean")
+  expect_equal(out[1, 21, 1], -10)                 # samples 0..20
+  out <- eeganalysis:::.reapply_baseline(data, 1, times, c(-end, 0), "mean")
+  expect_equal(out[1, 21, 1], 10)                  # samples -20..0
+})
+
+test_that("reapply_baseline stops when no sample of the epochs lies in the baseline", {
+  fx <- make_eog_epoch_fixture(n_trials = 6, seed = 24)
+  m <- fit_eog_regression(fx$epochs)
+  fx$epochs$baseline <- c(-0.5, -0.4)              # the epochs start at -0.2 s
+  expect_error(apply_eog_regression(m, fx$epochs), "no time point of the epochs")
+  expect_no_error(apply_eog_regression(m, fx$epochs, reapply_baseline = FALSE))
+})
+
 test_that("reapply_baseline is a no-op when the epochs have no baseline set", {
   fx <- make_eog_epoch_fixture(n_trials = 6, seed = 17)
   # x$name <- NULL DELETES the list key, and $ then silently partial-matches

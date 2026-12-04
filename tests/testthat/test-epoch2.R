@@ -708,10 +708,10 @@ test_that("epoch_eeg preserves channel names as first-dimension dimnames", {
 # ----------------------------------------------------------------------------
 # Test 2.14: Times vector has correct range and length
 # ----------------------------------------------------------------------------
-# WHAT THIS TESTS: The times vector in the returned object must span [tmin, tmax]
-# and have length equal to n_samples_epoch, so it correctly maps sample indices
-# to seconds for plotting and analysis.
-test_that("epoch_eeg times vector spans [tmin, tmax] with correct length", {
+# WHAT THIS TESTS: The times vector must have length n_samples_epoch and hold
+# the times of the samples that are cut out. tmin and tmax are rounded to the
+# nearest sample, so the first and last time can differ from them.
+test_that("epoch_eeg times are those of the samples cut out, with correct length", {
   sr   <- 256
   tmin <- -0.1
   tmax <-  0.4
@@ -726,9 +726,10 @@ test_that("epoch_eeg times vector spans [tmin, tmax] with correct length", {
                       baseline = NULL, verbose = FALSE)
   
   expect_equal(length(epochs$times), n_samples_epoch)
-  # First and last time points must match tmin and tmax
-  expect_equal(epochs$times[1],                   tmin)
-  expect_equal(epochs$times[n_samples_epoch],      tmax)
+  # -0.1 s and 0.4 s fall between two samples at 256 Hz (-25.6 and 102.4), so
+  # the first and last time are those of samples -26 and 102
+  expect_equal(epochs$times[1],               -26 / 256)
+  expect_equal(epochs$times[n_samples_epoch], 102 / 256)
 })
 
 # ----------------------------------------------------------------------------
@@ -2481,5 +2482,234 @@ test_that("plot_epochs accepts event-type filter without error", {
   expect_no_error(
     plot_epochs(epochs, plot_type = "butterfly",
                 events = 1, add_legend = FALSE)
+  )
+})
+
+# ============================================================================
+# TEST SUITE 4: the time of every sample, and which samples make the baseline
+# ============================================================================
+#
+# One channel whose value is the number of the sample counted from the event
+# (..., -2, -1, 0, 1, ...), so the values show which samples were cut out and
+# which of them were averaged for the baseline.
+
+ramp_eeg <- function(sr) {
+  event <- as.integer(round(3 * sr))
+  n     <- as.integer(round(8 * sr))
+  make_mock_eeg(n_channels = 1, n_timepoints = n, sr = sr,
+                event_onsets = event, event_types = "1",
+                data_values = matrix(as.numeric(seq_len(n) - event), nrow = 1))
+}
+
+# What was subtracted from every sample, read at the event, where the recorded
+# value is 0.
+subtracted <- function(sr, tmin, tmax, baseline, ...) {
+  ep <- epoch_eeg(ramp_eeg(sr), tmin = tmin, tmax = tmax,
+                  baseline = baseline, verbose = FALSE, ...)
+  -unname(ep$data[1, which.min(abs(ep$times)), 1])
+}
+
+# ----------------------------------------------------------------------------
+# Test 4.1: every time is the sample's number divided by the sampling rate
+# ----------------------------------------------------------------------------
+test_that("epoch_eeg gives every sample its own time at any sampling rate", {
+  windows <- list(c(-0.2, 0.8), c(-0.1, 0.3), c(-0.5, 1), c(-0.2, 2),
+                  c(0.1, 0.4), c(-0.9, -0.3))
+  for (sr in c(128, 256, 500, 512, 600.614990234375, 1000, 2048)) {
+    for (w in windows) {
+      ep <- epoch_eeg(ramp_eeg(sr), tmin = w[1], tmax = w[2], baseline = NULL,
+                      verbose = FALSE)
+      number <- ep$data[1, , 1]
+      label  <- paste(sr, "Hz,", w[1], "to", w[2], "s")
+      expect_equal(number, round(w[1] * sr):round(w[2] * sr), info = label)
+      expect_equal(ep$times, number / sr, tolerance = 1e-12, info = label)
+      # the sample at the event, where there is one, is at exactly 0 s
+      expect_true(all(ep$times[number == 0] == 0), info = label)
+    }
+  }
+})
+
+# ----------------------------------------------------------------------------
+# Test 4.2: only the samples inside the baseline window are averaged
+# ----------------------------------------------------------------------------
+test_that("the baseline leaves out a sample before it, however close", {
+  # 256 Hz: -0.1 s lies between samples -26 and -25, closer to -26. Inside the
+  # window are -25 to 0, whose mean is -12.5.
+  expect_equal(subtracted(256, -0.1, 0.3, c(-0.1, 0)), -12.5)
+})
+
+test_that("the baseline leaves out a sample after it, however close", {
+  # 256 Hz: 0.1 s lies between samples 25 and 26, closer to 26. Inside the
+  # window are -51 to 25, whose mean is -13.
+  expect_equal(subtracted(256, -0.2, 0.3, c(-0.2, 0.1)), -13)
+})
+
+test_that("the baseline leaves out samples outside it at both ends", {
+  # -0.3 s and -0.1 s fall between samples: inside are -76 to -26
+  expect_equal(subtracted(256, -0.4, 0.3, c(-0.3, -0.1)), -51)
+})
+
+test_that("a sample sitting on an end of the baseline is part of it", {
+  # 1000 Hz: -0.2 s and 0 s are samples -200 and 0
+  expect_equal(subtracted(1000, -0.3, 0.3, c(-0.2, 0)), -100)
+})
+
+test_that("computer rounding does not drop a sample on an end of the baseline", {
+  # 0.12 - 0.1 is a hair below 0.02, the time of sample 20 at 1000 Hz
+  end <- 0.12 - 0.1
+  expect_lt(end, 0.02)
+  expect_equal(subtracted(1000, -0.1, 0.3, c(0, end)), 10)       # samples 0..20
+  expect_equal(subtracted(1000, -0.1, 0.3, c(-end, 0)), -10)     # samples -20..0
+})
+
+test_that("the median baseline uses the same samples as the mean", {
+  expect_equal(subtracted(256, -0.1, 0.3, c(-0.1, 0),
+                          baseline_method = "median"), -12.5)
+})
+
+test_that("a baseline with no sample inside it stops with a message", {
+  # 100 Hz: there is no sample between 0.001 s and 0.004 s
+  expect_error(
+    epoch_eeg(ramp_eeg(100), tmin = -0.2, tmax = 0.5,
+              baseline = c(0.001, 0.004), verbose = FALSE),
+    "No time point lies between 0.001 and 0.004 s"
+  )
+})
+
+# ----------------------------------------------------------------------------
+# Test 4.3: reference numbers
+# ----------------------------------------------------------------------------
+# Measured with the reference implementation on a wave, 10 * sin(1.2345 * number),
+# at settings where tmin falls between two samples. Nudging the input by 1e-16
+# to 1e-14 moved them by at most 3.4e-13.
+test_that("times and baseline-corrected values match reference numbers", {
+  cases <- list(
+    list(sr = 128, tmin = -0.2, tmax = 0.8, base = c(-0.2, 0), n = 129L,
+         times = c(-0.203125, -0.1953125, 0, 0.796875),
+         values = c(-6.35690711510638, 5.19542007082731,
+                    -0.0606335353913156, 2.46466398260742),
+         squares = 6411.05521931056),
+    list(sr = 256, tmin = -0.1, tmax = 0.3, base = c(-0.1, 0), n = 104L,
+         times = c(-0.1015625, -0.09765625, 0, 0.30078125),
+         values = c(-6.35690711510638, 5.19542007082731,
+                    -0.0606335353913156, 7.17340940599794),
+         squares = 5178.95912464706),
+    list(sr = 1024, tmin = -0.2, tmax = 0.5, base = c(-0.2, 0), n = 718L,
+         times = c(-0.2001953125, -0.19921875, 0, 0.5),
+         values = c(-9.8321945536714, -4.87059873921024,
+                    0.0163021175530019, -5.66207530364404),
+         squares = 35909.520679465)
+  )
+  for (p in cases) {
+    eeg <- ramp_eeg(p$sr)
+    eeg$data <- 10 * sin(1.2345 * eeg$data)
+    ep <- epoch_eeg(eeg, tmin = p$tmin, tmax = p$tmax, baseline = p$base,
+                    verbose = FALSE)
+    pick <- c(1L, 2L, which.min(abs(ep$times)), p$n)
+    expect_length(ep$times, p$n)
+    expect_equal(ep$times[pick], p$times, tolerance = 1e-12)
+    expect_equal(ep$data[1, pick, 1], p$values, tolerance = 1e-9)
+    expect_equal(sum(ep$data^2), p$squares, tolerance = 1e-9)
+  }
+})
+
+# ============================================================================
+# TEST SUITE 5: which samples reject_tmin and reject_tmax look at
+# ============================================================================
+
+# One event for every entry of 'at', and one more with no spike. The epoch of
+# event k has a single large sample, at[k] samples after its event. Returns the
+# entries of 'at' whose epoch was thrown out.
+thrown_out <- function(sr, at, tmin, tmax, ...) {
+  gap    <- as.integer(ceiling((tmax - tmin) * sr)) + 10L
+  events <- gap * seq_len(length(at) + 1L)
+  x <- matrix(0, 1, gap * (length(at) + 3L))
+  x[1, events[seq_along(at)] + at] <- 500
+  eeg <- make_mock_eeg(n_channels = 1, n_timepoints = ncol(x), sr = sr,
+                       event_onsets = events,
+                       event_types = rep("1", length(events)), data_values = x)
+  ep <- epoch_eeg(eeg, tmin = tmin, tmax = tmax, baseline = NULL,
+                  reject_threshold = 100, verbose = FALSE, ...)
+  at[!(events[seq_along(at)] %in% ep$events$onset)]
+}
+
+# ----------------------------------------------------------------------------
+# Test 5.1: the closest sample outside the rejection window is not looked at
+# ----------------------------------------------------------------------------
+test_that("epoch_eeg ignores a sample just outside the rejection window", {
+  # at 256 Hz, -0.1 s lies between samples -26 and -25, and 0.3 s between
+  # samples 76 and 77; -26 and 77 are the closest ones, and both are outside
+  expect_equal(thrown_out(256, c(-26L, -25L, 76L, 77L), -0.2, 0.5,
+                          reject_tmin = -0.1, reject_tmax = 0.3),
+               c(-25L, 76L))
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.2: both ends belong to the rejection window
+# ----------------------------------------------------------------------------
+test_that("epoch_eeg looks at a sample sitting on an end of the window", {
+  at <- c(-65L, -64L, 64L, 65L)
+  expect_equal(thrown_out(256, at, -0.5, 0.5,
+                          reject_tmin = -0.25, reject_tmax = 0.25),
+               c(-64L, 64L))
+  # -0.35 + 0.1 and 0.35 - 0.1 miss -0.25 and 0.25 by computer rounding
+  expect_equal(thrown_out(256, at, -0.5, 0.5,
+                          reject_tmin = -0.35 + 0.1, reject_tmax = 0.35 - 0.1),
+               c(-64L, 64L))
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.3: the same rule at any sampling rate
+# ----------------------------------------------------------------------------
+test_that("the rejection window holds the samples inside it at any rate", {
+  for (sr in c(128, 250, 256, 500, 512, 600.614990234375, 1000, 2048)) {
+    at <- as.integer(c(round(-0.1 * sr) + (-3:3), round(0.2991 * sr) + (-3:3)))
+    inside <- at[at / sr >= -0.1 - 1e-8 & at / sr <= 0.2991 + 1e-8]
+    expect_equal(thrown_out(sr, at, -0.2, 0.5,
+                            reject_tmin = -0.1, reject_tmax = 0.2991),
+                 inside, info = paste("sampling rate", sr))
+  }
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.4: the whole epoch, also where its ends lie outside tmin and tmax
+# ----------------------------------------------------------------------------
+test_that("a rejection limit equal to tmin or tmax reaches the end sample", {
+  # at 256 Hz the epoch from -0.1 to 0.3 s starts at sample -26 (-0.1016 s)
+  # and ends at sample 77 (0.3008 s)
+  ends <- c(-26L, 77L)
+  expect_equal(thrown_out(256, ends, -0.1, 0.3), ends)
+  expect_equal(thrown_out(256, ends, -0.1, 0.3, reject_tmin = -0.1), ends)
+  expect_equal(thrown_out(256, ends, -0.1, 0.3, reject_tmax = 0.3), ends)
+  expect_equal(thrown_out(256, ends, -0.1, 0.3,
+                          reject_tmin = -0.1, reject_tmax = 0.3), ends)
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.5: the flat check uses the same window
+# ----------------------------------------------------------------------------
+test_that("flat_threshold looks at the samples inside the rejection window", {
+  x <- matrix(0, 1, 1500)
+  x[1, 400 - 26] <- 50   # event 1 moves only just before the window
+  x[1, 900]      <- 50   # event 2 moves inside it
+  eeg <- make_mock_eeg(n_channels = 1, n_timepoints = 1500, sr = 256,
+                       event_onsets = c(400L, 900L), event_types = c("1", "1"),
+                       data_values = x)
+  ep <- epoch_eeg(eeg, tmin = -0.2, tmax = 0.5, baseline = NULL,
+                  flat_threshold = 1, reject_tmin = -0.1, reject_tmax = 0.3,
+                  verbose = FALSE)
+  expect_equal(ep$events$onset, 900L)
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.6: a window that holds no sample
+# ----------------------------------------------------------------------------
+test_that("a rejection window without a sample is an error", {
+  eeg <- make_mock_eeg(n_timepoints = 2000)
+  # at 256 Hz there is no sample between 0.001 and 0.003 s
+  expect_error(
+    epoch_eeg(eeg, tmin = -0.2, tmax = 0.5, reject_threshold = 100,
+              reject_tmin = 0.001, reject_tmax = 0.003, verbose = FALSE),
+    "rejection window"
   )
 })

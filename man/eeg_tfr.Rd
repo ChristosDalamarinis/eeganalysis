@@ -172,6 +172,9 @@ so a large \code{decim} can miss fast changes.
   tfr <- eeg_tfr(eeg, freqs = 4:30)
   dim(tfr$power)                  # channels x frequencies x time points
 
+  # The picture of one channel: time against frequency
+  plot(tfr, channels = "Cz")
+
   # The 10 Hz power of Cz over time
   plot(tfr$times, tfr$power["Cz", tfr$frequencies == 10, ], type = "l")
 
@@ -196,6 +199,7 @@ so a large \code{decim} can miss fast changes.
 
 }
 \seealso{
-\code{\link{eeg_tfr_baseline}}, \code{\link{eeg_psd_welch}},
-\code{\link{eeg_multitaper}}, \code{\link{average_epochs}}
+\code{\link{eeg_tfr_baseline}}, \code{\link{plot.eeg_tfr}},
+\code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
+\code{\link{average_epochs}}
 }

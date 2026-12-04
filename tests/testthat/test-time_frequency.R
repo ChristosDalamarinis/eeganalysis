@@ -7,13 +7,14 @@
 # the wavelets (a wave of one frequency multiplied by a bell curve, so that it
 # fades in and out), and .convolve_wavelets(), which slides them along the
 # signal. eeg_tfr_baseline() then compares the power with the power in a stretch
-# of time called the baseline.
+# of time called the baseline. plot() draws a result as a picture.
 #
 # Functions tested:
 #   1. .morlet_wavelets()
 #   2. .convolve_wavelets()
 #   3. eeg_tfr() and print.eeg_tfr()
 #   4. eeg_tfr_baseline()
+#   5. plot.eeg_tfr()
 #
 # Test suites for .morlet_wavelets():
 #   1. Input checks
@@ -52,10 +53,16 @@
 #  29. The result
 #  30. Missing values, a baseline of zero, and what is printed
 #  31. Reference numbers
+# Test suites for plot() of a result:
+#  32. Input checks
+#  33. The values that are drawn
+#  34. Colours and their limits
+#  35. Axes, marks and the page
+#  36. Reference numbers
 #
-# The reference numbers in suites 6, 10, 16, 21, 25 and 31 (and the lengths in
-# suite 2) were measured with the reference implementation in Python, so no test
-# needs Python.
+# The reference numbers in suites 6, 10, 16, 21, 25, 31 and 36 (and the lengths
+# in suite 2) were measured with the reference implementation in Python, so no
+# test needs Python.
 #
 # Author: Christos Dalamarinis
 # Date: Dec 2026
@@ -1859,4 +1866,434 @@ test_that("reference: every mode on the power of one condition", {
       expect_lt(max(abs(got[ch, , at] - reference[[m]][[ch]])), 1e-9)
     }
   }
+})
+
+# ============================================================================
+# plot() of a result
+# ============================================================================
+
+# Draws on a device that makes no file, and gives back what plot() returned,
+# R's record of every drawing step, and the ends of the axes.
+record <- function(...) {
+  old <- options(preferRaster = FALSE)
+  on.exit(options(old))
+  grDevices::pdf(NULL)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  grDevices::dev.control("enable")
+  out <- plot(...)
+  steps <- lapply(grDevices::recordPlot()[[1L]], function(s) s[[2L]])
+  list(out = out, steps = steps,
+       names = vapply(steps, function(s) s[[1L]]$name, ""),
+       usr = graphics::par("usr"), ylog = graphics::par("ylog"))
+}
+
+# The arguments of every drawing step of one kind.
+steps_of <- function(rec, name) {
+  lapply(rec$steps[rec$names == name], function(s) s[-1L])
+}
+
+# The colour of every cell of one panel, times x frequencies.
+cell_colours <- function(rec, panel = 1L) {
+  image_step <- steps_of(rec, "C_image")[[panel]]
+  index <- image_step[[3L]]                       # counted from 0
+  matrix(image_step[[4L]][index + 1L], nrow(index))
+}
+
+# The titles of the panels, and the texts beside the colour bar.
+titles <- function(rec) vapply(steps_of(rec, "C_title"), function(s) s[[1L]], "")
+texts  <- function(rec) {
+  unlist(lapply(steps_of(rec, "C_text"), function(s) as.character(s[[2L]])))
+}
+
+WHITE_RED <- c("#FFF5F0", "#67000D")                       # lowest, highest
+BLUE_WHITE_RED <- c("#053061", "#F7F7F7", "#67001F")       # and the middle
+
+# A result made by hand: channels A, B and C, the frequencies 8, 12 and 10 Hz
+# (out of order on purpose) and five time points. The value of channel number i
+# at f Hz and time point j is 1000 i + 10 f + j.
+make_picture <- function(frequencies = c(8, 12, 10), conditions = FALSE) {
+  p <- array(0, c(3, length(frequencies), 5),
+             dimnames = list(c("A", "B", "C"), NULL, NULL))
+  for (i in 1:3) {
+    for (k in seq_along(frequencies)) {
+      p[i, k, ] <- 1000 * i + 10 * frequencies[k] + 1:5
+    }
+  }
+  r <- structure(list(power = p, frequencies = frequencies, times = (-2:2) / 10,
+                      channels = c("A", "B", "C"), sampling_rate = 10,
+                      decim = 1, input_class = "eeg"),
+                 class = "eeg_tfr")
+  if (conditions) {
+    r$power <- list(x = p, y = p * 2)
+    r$itc <- list(x = p / 10000, y = p / 20000)
+    r$input_class <- "eeg_epochs"
+  }
+  r
+}
+
+# ============================================================================
+# 32. Plot: input checks
+# ============================================================================
+
+test_that("what is not in the result cannot be asked for", {
+  expect_error(record(make_picture(), what = "itc"), "no inter-trial coherence")
+  expect_error(record(make_picture(), condition = "x"), "has no conditions")
+  r <- make_picture(conditions = TRUE)
+  expect_error(record(r, condition = c("x", "z")),
+               "No condition called: z\\. There are: x, y")
+  expect_error(record(r, condition = character(0)), "No condition")
+  expect_error(record(r, what = "phase"))
+})
+
+test_that("unknown channels are refused", {
+  r <- make_picture()
+  expect_error(record(r, channels = "Cz"),
+               "No channel called: Cz\\. There are: A, B, C")
+  for (bad in list(0, 4, 1.5, character(0), c("A", "z"), TRUE)) {
+    expect_error(record(r, channels = bad), "No channel")
+  }
+})
+
+test_that("a part that is not one number, or holds nothing, is refused", {
+  r <- make_picture()
+  for (bad in list("0", c(0, 1), NA_real_)) {
+    expect_error(record(r, tmin = bad), "'tmin' and 'tmax' must each be one")
+    expect_error(record(r, fmax = bad), "'fmin' and 'fmax' must each be one")
+  }
+  expect_error(record(r, tmin = 1), "Nothing lies between 'tmin' and 'tmax'")
+  expect_error(record(r, tmin = 0.1, tmax = -0.1), "Nothing lies between")
+  expect_error(record(r, fmin = 20), "Nothing lies between 'fmin' and 'fmax'")
+})
+
+test_that("bad colour limits, and nothing to draw, are refused", {
+  r <- make_picture()
+  for (bad in list(1, c(1, 1), c(2, 1), c(0, Inf), c(NA, 1), c("0", "1"))) {
+    expect_error(record(r, zlim = bad), "'zlim'")
+  }
+  r$power[] <- NA
+  expect_error(record(r), "nothing to draw")
+})
+
+# ============================================================================
+# 33. Plot: the values that are drawn
+# ============================================================================
+
+test_that("one channel is drawn as it is, frequencies from low to high", {
+  r <- make_picture()
+  got <- record(r, channels = "B")$out
+  expect_identical(got$frequencies, c(8, 10, 12))
+  expect_identical(got$times, r$times)
+  expect_identical(got$values, unname(r$power["B", c(1, 3, 2), ]))
+  expect_identical(got$channels, "B")
+  # the same channel by its number
+  expect_identical(record(r, channels = 2)$out$values, got$values)
+})
+
+test_that("several channels are averaged, all of them by default", {
+  r <- make_picture()
+  got <- record(r)$out
+  expect_equal(got$values, unname(r$power["B", c(1, 3, 2), ]))   # mean of A B C
+  expect_identical(got$channels, c("A", "B", "C"))
+  two <- record(r, channels = c("C", "A", "C"))$out
+  expect_identical(two$channels, c("C", "A"))
+  expect_equal(two$values, unname(r$power["B", c(1, 3, 2), ]))
+  expect_equal(record(r, channels = c("A", "B"))$out$values,
+               unname(r$power["A", c(1, 3, 2), ]) + 500)
+})
+
+test_that("a frequency that was asked for twice is drawn once", {
+  got <- record(make_picture(c(10, 8, 10)))$out
+  expect_identical(got$frequencies, c(8, 10))
+  expect_identical(dim(got$values), c(2L, 5L))
+})
+
+test_that("'tmin', 'tmax', 'fmin' and 'fmax' include their ends", {
+  r <- make_picture()
+  got <- record(r, channels = "A", tmin = -0.1, tmax = 0.1, fmin = 10,
+                fmax = 12)$out
+  expect_equal(got$times, c(-0.1, 0, 0.1))
+  expect_identical(got$frequencies, c(10, 12))
+  expect_identical(got$values, unname(r$power["A", c(3, 2), 2:4]))
+  # rounding in the stored times does not lose a time point
+  r$times <- c(-0.2, -0.1 - 1e-12, 0, 0.1 + 1e-12, 0.2)
+  expect_length(record(r, tmin = -0.1, tmax = 0.1)$out$times, 3)
+  # a limit between two points takes only what lies inside
+  expect_length(record(r, tmin = -0.15, tmax = 0.05)$out$times, 2)
+})
+
+test_that("every condition is drawn, or the chosen ones in the order given", {
+  r <- make_picture(conditions = TRUE)
+  all_of_them <- record(r, channels = "A")
+  expect_identical(names(all_of_them$out$values), c("x", "y"))
+  expect_identical(all_of_them$out$values$y, 2 * all_of_them$out$values$x)
+  expect_length(steps_of(all_of_them, "C_image"), 2)
+  turned <- record(r, channels = "A", condition = c("y", "x"))
+  expect_identical(names(turned$out$values), c("y", "x"))
+  one <- record(r, channels = "A", condition = "y")
+  expect_identical(names(one$out$values), "y")
+  expect_length(steps_of(one, "C_image"), 1)
+})
+
+test_that("the inter-trial coherence is drawn when asked for", {
+  r <- make_picture(conditions = TRUE)
+  got <- record(r, what = "itc", channels = "C", condition = "x")
+  expect_identical(got$out$values$x, unname(r$itc$x["C", c(1, 3, 2), ]))
+  expect_true("ITC" %in% texts(got))
+})
+
+test_that("a channel without values is left out of every panel", {
+  r <- make_picture(conditions = TRUE)
+  r$power$y["A", , ] <- NA
+  expect_warning(got <- record(r), "no value: A\\.")
+  expect_identical(got$out$channels, c("B", "C"))
+  expect_equal(got$out$values$x,
+               unname((r$power$x["B", c(1, 3, 2), ] +
+                         r$power$x["C", c(1, 3, 2), ]) / 2))
+  expect_identical(titles(got),
+                   c("Mean of 2 channels, condition x",
+                     "Mean of 2 channels, condition y"))
+})
+
+test_that("a few missing values stay missing in the mean", {
+  r <- make_picture()
+  r$power["A", 1, 2] <- NA                          # 8 Hz, second time point
+  expect_silent(got <- record(r))
+  expect_identical(which(is.na(got$out$values)), 4L)
+})
+
+test_that("with no channel that has values in every panel it stops", {
+  r <- make_picture(conditions = TRUE)
+  r$power$x[c("A", "B"), , ] <- NA
+  r$power$y["C", , ] <- NA
+  expect_error(record(r), "No channel has values in every condition")
+  # one condition at a time works
+  expect_warning(got <- record(r, condition = "x"), "no value: A, B\\.")
+  expect_identical(got$out$channels, "C")
+})
+
+test_that("a panel with no value at all does not take channels away", {
+  r <- make_picture(conditions = TRUE)
+  r$power$y[] <- NA
+  expect_silent(got <- record(r))
+  expect_identical(got$out$channels, c("A", "B", "C"))
+  expect_true(all(is.na(got$out$values$y)))
+  expect_false(anyNA(got$out$values$x))
+})
+
+# ============================================================================
+# 34. Plot: colours and their limits
+# ============================================================================
+
+test_that("power goes from white at 0 to red at the largest value", {
+  r <- make_picture()
+  r$power["A", 1, 1] <- 0
+  got <- record(r, channels = "A")
+  expect_identical(got$out$zlim, c(0, max(r$power["A", , ])))
+  col <- steps_of(got, "C_image")[[1]][[4]]
+  expect_identical(col[c(1, length(col))], WHITE_RED)
+  colours <- cell_colours(got)                      # times x frequencies
+  expect_identical(colours[1, 1], WHITE_RED[1])     # the value 0
+  expect_identical(colours[5, 3], WHITE_RED[2])     # the largest value
+  expect_true("Power" %in% texts(got))
+})
+
+test_that("corrected power has white at no change, equally far to both ends", {
+  labels <- c(mean = "P - B", logratio = "log10(P/B)",
+              percent = "(P - B)/B", zscore = "z-score",
+              zlogratio = "z of log")
+  for (m in names(labels)) {
+    r <- make_picture()
+    r$power[] <- 1                      # all above 0: white must stay at 0
+    r$power["A", 1, 1] <- 0
+    r$power["A", 2, 3] <- 4
+    r$baseline_mode <- m
+    got <- record(r, channels = "A")
+    expect_identical(got$out$zlim, c(-4, 4))
+    col <- steps_of(got, "C_image")[[1]][[4]]
+    expect_identical(col[c(1, (length(col) + 1) / 2, length(col))],
+                     BLUE_WHITE_RED)
+    expect_identical(cell_colours(got)[1, 1], BLUE_WHITE_RED[2])
+    expect_true(labels[[m]] %in% texts(got))
+  }
+})
+
+test_that("a ratio has white at 1", {
+  r <- make_picture()
+  r$power[] <- 1
+  r$power["A", 2, 3] <- 3.5
+  r$power["A", 1, 1] <- 0.5
+  r$baseline_mode <- "ratio"
+  got <- record(r, channels = "A")
+  expect_identical(got$out$zlim, c(-1.5, 3.5))
+  expect_identical(cell_colours(got)[2, 2], BLUE_WHITE_RED[2])    # a value of 1
+  expect_true("P / B" %in% texts(got))
+})
+
+test_that("values below 0 without a baseline are drawn around 0", {
+  r <- make_picture()
+  r$power <- 10 * log10(r$power / 2000)             # decibels made by hand
+  got <- record(r, channels = "A")
+  expect_equal(got$out$zlim, c(-1, 1) * max(abs(r$power["A", , ])))
+})
+
+test_that("the coherence starts at 0 even after a baseline correction", {
+  r <- make_picture(conditions = TRUE)
+  r$baseline_mode <- "logratio"
+  got <- record(r, what = "itc", channels = "C")
+  expect_identical(got$out$zlim, c(0, max(r$itc$x["C", , ])))
+  expect_identical(steps_of(got, "C_image")[[1]][[4]][1], WHITE_RED[1])
+})
+
+test_that("all panels share the limits, which follow the part that is shown", {
+  r <- make_picture(conditions = TRUE)
+  got <- record(r, channels = "A")
+  expect_identical(got$out$zlim, c(0, max(2 * r$power$x["A", , ])))
+  part <- record(r, channels = "A", condition = "x", tmax = 0, fmax = 10)
+  expect_identical(part$out$zlim, c(0, max(r$power$x["A", c(1, 3), 1:3])))
+})
+
+test_that("values that are all the same still get colour limits", {
+  r <- make_picture()
+  r$power[] <- 0
+  expect_identical(record(r)$out$zlim, c(-0.5, 0.5))
+  r$baseline_mode <- "mean"
+  expect_identical(record(r)$out$zlim, c(-0.5, 0.5))
+})
+
+test_that("a value beyond 'zlim' gets the colour of that end", {
+  r <- make_picture()
+  got <- record(r, channels = "A", zlim = c(1100, 1110))
+  expect_identical(got$out$zlim, c(1100, 1110))
+  colours <- cell_colours(got)
+  expect_false(anyNA(colours))
+  expect_identical(colours[1, 1], WHITE_RED[1])     # 1081, below
+  expect_identical(colours[1, 3], WHITE_RED[2])     # 1121, above
+  # the returned values are not cut
+  expect_identical(got$out$values, unname(r$power["A", c(1, 3, 2), ]))
+})
+
+test_that("own colours are used", {
+  got <- record(make_picture(), col = c("white", "black"))
+  expect_identical(steps_of(got, "C_image")[[1]][[4]], c("white", "black"))
+})
+
+# ============================================================================
+# 35. Plot: axes, marks and the page
+# ============================================================================
+
+test_that("every value covers the space halfway to its neighbours", {
+  got <- record(make_picture())
+  step <- steps_of(got, "C_image")[[1]]
+  expect_equal(step[[1]], c(-0.25, -0.15, -0.05, 0.05, 0.15, 0.25))
+  expect_equal(step[[2]], c(7, 9, 11, 13))
+  expect_equal(got$usr, c(-0.25, 0.25, 7, 13))
+  expect_false(got$ylog)
+})
+
+test_that("the frequency axis is logarithmic for evenly multiplied steps", {
+  got <- record(make_picture(c(4, 8, 16)))
+  expect_true(got$ylog)
+  expect_equal(steps_of(got, "C_image")[[1]][[2]],
+               c(4, 4, 8, 16) * sqrt(2) / c(2, 1, 1, 1))
+  expect_false(record(make_picture(c(4, 8, 12)))$ylog)
+})
+
+test_that("the frequency axis does not go below 0 Hz", {
+  got <- record(make_picture(c(1, 10, 12)))
+  expect_equal(steps_of(got, "C_image")[[1]][[2]], c(0, 5.5, 11, 13))
+})
+
+test_that("one time point or one frequency can be drawn", {
+  r <- make_picture()
+  expect_equal(record(r, tmin = 0, tmax = 0)$usr[1:2], c(-0.05, 0.05))
+  expect_equal(record(r, fmin = 10, fmax = 10)$usr[3:4], c(9.5, 10.5))
+  # the width of one time point is that of 'decim' samples
+  r$sampling_rate <- 100
+  r$decim <- 20
+  expect_equal(record(r, tmin = 0, tmax = 0)$usr[1:2], c(-0.1, 0.1))
+})
+
+test_that("grey lies underneath, so that missing values are seen", {
+  r <- make_picture()
+  r$power[, 1, 2] <- NA
+  got <- record(r)
+  grey <- which(got$names == "C_rect")[1]
+  expect_identical(steps_of(got, "C_rect")[[1]]$col, "grey75")
+  expect_lt(grey, which(got$names == "C_image"))
+  expect_identical(which(is.na(cell_colours(got))), 2L)    # time 2, 8 Hz
+})
+
+test_that("a dashed line marks the event, but not in continuous data", {
+  expect_length(steps_of(record(make_picture()), "C_abline"), 0)
+  got <- record(make_picture(conditions = TRUE))
+  lines <- steps_of(got, "C_abline")
+  expect_length(lines, 2)
+  expect_identical(lines[[1]][[4]], 0)              # a line at time 0
+})
+
+test_that("the titles name the channels and the condition", {
+  r <- make_picture()
+  expect_identical(titles(record(r, channels = "C")), "C")
+  expect_identical(titles(record(r)), "Mean of 3 channels")
+  expect_identical(titles(record(r, main = "mine")), "mine")
+  r <- make_picture(conditions = TRUE)
+  expect_identical(titles(record(r, channels = "A")),
+                   c("A, condition x", "A, condition y"))
+})
+
+test_that("further arguments reach the axes", {
+  got <- record(make_picture(), xlab = "seconds")
+  expect_identical(steps_of(got, "C_title")[[1]][[3]], "seconds")
+  expect_identical(steps_of(got, "C_title")[[1]][[4]], "Frequency (Hz)")
+})
+
+test_that("the page settings are put back, and a layout of one's own is kept", {
+  grDevices::pdf(NULL)
+  on.exit(grDevices::dev.off())
+  before <- graphics::par("mar", "mfrow")
+  plot(make_picture(conditions = TRUE))
+  expect_identical(graphics::par("mar", "mfrow"), before)
+  # inside a page of two panels, a plot of one condition takes one of them
+  graphics::par(mfrow = c(1, 2))
+  plot(make_picture())
+  expect_identical(graphics::par("mfg")[1:2], c(1L, 1L))
+  plot(make_picture())
+  expect_identical(graphics::par("mfg")[1:2], c(1L, 2L))
+  expect_identical(graphics::par("mfrow"), c(1L, 2L))
+})
+
+test_that("plot() gives back what it drew without printing it", {
+  grDevices::pdf(NULL)
+  on.exit(grDevices::dev.off())
+  expect_invisible(plot(make_picture()))
+  out <- plot(make_picture())
+  expect_identical(names(out),
+                   c("times", "frequencies", "values", "zlim", "channels"))
+})
+
+# ============================================================================
+# 36. Plot: reference numbers
+# ============================================================================
+# The mean of the channels A and B over the three trials of type 1, corrected
+# with "logratio" from -0.5 to -0.1 s, shown from -0.5 to 1.5 s and from 6 to
+# 25 Hz: the 7 and 23 Hz rows at the first, 101st, 251st and last time point,
+# the limits of the colours and the ends of the axes.
+
+test_that("reference: what is drawn for the mean of two channels", {
+  r <- eeg_tfr_baseline(tfr(make_swelling(), freqs = c(5, 7, 23)),
+                        c(-0.5, -0.1), "logratio", verbose = FALSE)
+  got <- record(r, condition = "1", tmin = -0.5, tmax = 1.5, fmin = 6,
+                fmax = 25)
+  values <- got$out$values[["1"]]
+  expect_identical(dim(values), c(2L, 401L))
+  reference <- rbind(
+    c(0.03041559966035973, -0.06002183737262385,
+      -0.10750421015640249, -0.070762972606186317),
+    c(-0.003395844190824171, 0.016657237388284687,
+      0.12757098708994052, -0.22108920290964007))
+  expect_lt(max(abs(values[, c(1, 101, 251, 401)] - reference)), 1e-9)
+  expect_lt(max(abs(got$out$zlim - c(-1, 1) * 0.34568058937486834)), 1e-9)
+  expect_true(got$ylog)
+  expect_equal(got$usr[1:2], c(-0.5025, 1.5025))
+  expect_equal(10^got$usr[3:4], c(3.8617409905715934, 41.69104049004842))
 })

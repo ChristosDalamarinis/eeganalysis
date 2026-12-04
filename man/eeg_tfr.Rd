@@ -55,7 +55,7 @@ channels in \code{input_obj$bads}. Default: nothing is left out (a channel
 marked bad is still analysed).}
 
 \item{method}{Character. \code{"morlet"} (default) or \code{"multitaper"}.
-Multitaper takes continuous data only, so far. See Details.}
+Both take all three kinds of data. See Details.}
 
 \item{time_bandwidth}{Numeric or NULL. Only for \code{method =
 "multitaper"}: the time-bandwidth product NW, 1.5 or more, with the same
@@ -114,8 +114,14 @@ frequencies within a band about
 \code{time_bandwidth} and \eqn{n} the number of cycles. The window is
 \eqn{n / f} seconds long, shorter than the Morlet wavelet of the same number
 of cycles. Because of the way the windows are cut, a value belongs to a
-moment half a sample to one sample before its time point. So far this method
-takes continuous data only.
+moment half a sample to one sample before its time point. For epochs the
+power of every trial is put together from the tapers in this way. The
+inter-trial coherence is worked out for each taper on its own, and the tapers
+are then averaged, each counting the same. This coherence is lower than that
+of Morlet, so do not compare the two: every second taper hardly sees a steady
+wave at the very frequency analysed, so its phase there is mostly noise. A
+10 Hz wave with the same phase in every trial, with some noise, gave about
+0.7 at 10 Hz with the default 3 tapers, where Morlet gave 1.
 
 \strong{Epochs.} The power is worked out for every trial on its own and then
 averaged over the trials of a condition. This keeps activity that starts at a
@@ -165,10 +171,11 @@ recording, of each epoch or of an average, part of the wavelet has no signal
 under it, so
 those values are less reliable. They are not set to \code{NA}. Cut epochs
 longer than the time you care about, by at least half of the longest wavelet
-on each side (1.4 s at 4 Hz with 7 cycles). The data are not filtered and
-their mean is not taken off, so data with a large offset or slow drift should
-be high-pass filtered first (\code{\link{eeg_bandpass}}): otherwise the
-values at the ends can be far too large.
+on each side (at 4 Hz with 7 cycles, 1.4 s for Morlet and 0.9 s for
+multitaper). The data are not filtered and their mean is not taken off, so
+data with a large offset or slow drift should be high-pass filtered first
+(\code{\link{eeg_bandpass}}): otherwise the values at the ends can be far too
+large.
 
 \strong{Bad stretches.} For continuous data with
 \code{reject_by_annotation = TRUE} a value is \code{NA} when its wavelet
@@ -210,7 +217,7 @@ so a large \code{decim} can miss fast changes.
   # A smaller result: every 4th time point
   tfr <- eeg_tfr(eeg, freqs = 4:30, decim = 4)
 
-  # Multitaper (continuous data): 3 tapers, or 7 with a wider band
+  # Multitaper: 3 tapers, or 7 with a wider band
   tfr <- eeg_tfr(eeg, freqs = 4:30, method = "multitaper")
   tfr <- eeg_tfr(eeg, freqs = 4:30, method = "multitaper",
                  time_bandwidth = 4)
@@ -224,6 +231,9 @@ so a large \code{decim} can miss fast changes.
   tfr$conditions                            # "1" "2"
   dim(tfr$power[["1"]])                     # channels x frequencies x times
   plot(tfr$times, tfr$itc[["1"]]["Cz", tfr$frequencies == 10, ], type = "l")
+
+  # The same epochs with multitaper
+  tfr_mt <- eeg_tfr(epochs, freqs = 4:30, method = "multitaper")
 
   # Averaged data: the power of what is locked to the event
   evoked <- average_epochs(epochs)

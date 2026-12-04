@@ -15,6 +15,10 @@
 # epochs, .tfr_epochs() averages over the trials. Averaged data goes through it
 # too, with each condition counting as a single trial.
 #
+# The result can then be given to eeg_tfr_baseline(), which compares the power
+# with the power in a stretch of time called the baseline. It works on one array
+# at a time through .tfr_rescale().
+#
 # Author: Christos Dalamarinis
 # Date: Dec - 2026
 # Status: In development
@@ -314,7 +318,10 @@
 #' averaged over the trials of a condition. This keeps activity that starts at a
 #' different point of its cycle from trial to trial, which would cancel if the
 #' trials were averaged first. Only the averages are kept, not the single
-#' trials. No baseline correction is applied to the power.
+#' trials.
+#'
+#' \strong{Baseline.} \code{eeg_tfr} applies no baseline correction. Give its
+#' result to \code{\link{eeg_tfr_baseline}} for that.
 #'
 #' \strong{Inter-trial coherence (ITC).} For each channel, frequency and time
 #' point it says how alike the phase (the point in the cycle) is across the
@@ -411,8 +418,8 @@
 #'   plot(tfr$times, tfr$power[["1"]]["Cz", tfr$frequencies == 10, ], type = "l")
 #' }
 #'
-#' @seealso \code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
-#'   \code{\link{average_epochs}}
+#' @seealso \code{\link{eeg_tfr_baseline}}, \code{\link{eeg_psd_welch}},
+#'   \code{\link{eeg_multitaper}}, \code{\link{average_epochs}}
 #' @export
 eeg_tfr <- function(input_obj,
                     freqs,
@@ -668,6 +675,252 @@ eeg_tfr <- function(input_obj,
   )
 }
 
+# Baseline correction of one power array (plain comments, no help page).
+#
+# 'power' is channels x frequencies x time points, 'inside' marks the time points
+# of the baseline (TRUE/FALSE), and 'mode' says what is done with them. Every
+# channel at every frequency has a baseline of its own. NA values inside the
+# baseline are left out. The result is a list:
+#   power     the corrected array
+#   no_value  channels x frequencies, TRUE where there are values, but not
+#             enough of them inside the baseline, so that all became NA
+#   flat      channels x frequencies, TRUE where the baseline is zero or does not
+#             change, so that the mode cannot divide by it
+.tfr_rescale <- function(power, inside, mode) {
+  shape <- dim(power)
+  # one row for each channel and frequency, one column for each time point
+  m    <- matrix(power, shape[1L] * shape[2L], shape[3L])
+  base <- m[, inside, drop = FALSE]
+
+  # the z modes need a spread, so at least two values; the others need one
+  needed <- if (mode %in% c("zscore", "zlogratio")) 2L else 1L
+  n_used <- rowSums(!is.na(base))
+  mu     <- rowMeans(base, na.rm = TRUE)
+  mu[n_used < needed] <- NA_real_
+
+  # standard deviation of each row, dividing by the number of values (sd() would
+  # divide by one less)
+  spread <- function(v) sqrt(rowMeans((v - rowMeans(v, na.rm = TRUE))^2,
+                                      na.rm = TRUE))
+  flat <- !is.na(mu) & mu == 0 & mode != "mean"
+
+  if (mode == "mean") {
+    out <- m - mu
+  } else if (mode == "ratio") {
+    out <- m / mu
+  } else if (mode == "logratio") {
+    out <- log10(m / mu)
+  } else if (mode == "percent") {
+    out <- (m - mu) / mu
+  } else if (mode == "zscore") {
+    s    <- spread(base)
+    flat <- flat | (!is.na(mu) & s == 0)
+    out  <- (m - mu) / s
+  } else {                                                     # "zlogratio"
+    out  <- log10(m / mu)
+    s    <- spread(out[, inside, drop = FALSE])
+    flat <- flat | (!is.na(mu) & s == 0)
+    out  <- out / s
+  }
+
+  by_row <- function(v) matrix(v, shape[1L], shape[2L])
+  list(power    = array(out, dim = shape, dimnames = dimnames(power)),
+       no_value = by_row(n_used < needed & rowSums(!is.na(m)) > 0),
+       flat     = by_row(flat))
+}
+
+#' Baseline Correction of a Time-Frequency Result
+#'
+#' Compares the power at every time point with the power in a stretch of time
+#' called the baseline, for example the half second before the event. Each
+#' channel at each frequency is compared with its own baseline.
+#'
+#' @param tfr An object of class 'eeg_tfr', made by \code{\link{eeg_tfr}}.
+#' @param baseline Numeric vector \code{c(start, end)}: the baseline in seconds,
+#'   on the same clock as \code{tfr$times}. Both ends are included. \code{NA}
+#'   stands for the first time point (as \code{start}) or the last one (as
+#'   \code{end}). There is no default.
+#' @param mode Character. What is done with the mean of the baseline values.
+#'   \code{"mean"} (default), \code{"ratio"}, \code{"logratio"},
+#'   \code{"percent"}, \code{"zscore"} or \code{"zlogratio"}. See Details.
+#' @param verbose Logical. Print a summary. Default: TRUE.
+#'
+#' @return The same object with its \code{power} corrected, and two more parts:
+#'   \describe{
+#'     \item{baseline}{\code{c(start, end)} in seconds, with an \code{NA} replaced
+#'       by the first or last time point.}
+#'     \item{baseline_mode}{The \code{mode} that was used.}
+#'   }
+#'   Everything else, including \code{itc}, is unchanged.
+#'
+#' @details
+#' With \eqn{P} the power at a time point and \eqn{B} the mean of the power over
+#' the time points of the baseline:
+#' \describe{
+#'   \item{"mean"}{\eqn{P - B}. 0 means as in the baseline.}
+#'   \item{"ratio"}{\eqn{P / B}. 1 means as in the baseline.}
+#'   \item{"logratio"}{\eqn{log10(P / B)}. 0 means as in the baseline. Times 10
+#'     it is in decibels.}
+#'   \item{"percent"}{\eqn{(P - B) / B}. 0 means as in the baseline, and 0.5
+#'     means 50 percent more (the number is not multiplied by 100).}
+#'   \item{"zscore"}{\eqn{(P - B) / S}, where \eqn{S} is the standard deviation
+#'     of the power inside the baseline.}
+#'   \item{"zlogratio"}{\eqn{log10(P / B) / S}, where \eqn{S} is the standard
+#'     deviation of \eqn{log10(P / B)} inside the baseline.}
+#' }
+#' The standard deviations divide by the number of values, not by one less.
+#'
+#' All modes but \code{"mean"} divide by the baseline, so the result no longer
+#' depends on how large the power was to begin with. This helps to compare
+#' frequencies, whose power differs a lot in size.
+#'
+#' \strong{Epochs and averaged data.} Each condition is corrected with its own
+#' baseline. For epochs the power was already averaged over the trials, and that
+#' average is corrected. Except for \code{"mean"}, this gives other numbers than
+#' correcting every trial and averaging afterwards would. The inter-trial
+#' coherence is not corrected.
+#'
+#' \strong{Choosing the baseline.} A value of the power depends on the signal up
+#' to half a wavelet before and after its time point. So a baseline that ends at
+#' the event also holds some of what comes after it, mostly at low frequencies,
+#' and one that starts at the beginning of an epoch holds values that are less
+#' reliable (see \code{\link{eeg_tfr}}). With enough time before the event, end
+#' the baseline some way before 0 and start it away from the first time point.
+#'
+#' \strong{Missing values.} \code{NA} values inside the baseline, such as those of
+#' bad stretches in continuous data, are left out of its mean and standard
+#' deviation. A channel and frequency with no value inside the baseline (fewer
+#' than two for the z modes) is \code{NA} everywhere, with a warning.
+#'
+#' \strong{A baseline of zero.} A channel that is zero everywhere, such as a
+#' reference channel kept as zeros, gives \code{NaN} in every mode but
+#' \code{"mean"}, with a warning.
+#'
+#' The correction can be applied only once. To try another baseline or mode,
+#' start again from the result of \code{\link{eeg_tfr}}.
+#'
+#' @examples
+#' \dontrun{
+#'   epochs <- epoch_eeg(eeg, events = c(1, 2), tmin = -1.5, tmax = 2.5)
+#'   tfr <- eeg_tfr(epochs, freqs = 4:30)
+#'
+#'   # Change from the baseline, on a log scale
+#'   tfr_bl <- eeg_tfr_baseline(tfr, baseline = c(-0.8, -0.3), mode = "logratio")
+#'   plot(tfr_bl$times, tfr_bl$power[["1"]]["Cz", tfr_bl$frequencies == 10, ],
+#'        type = "l")
+#'
+#'   # In decibels
+#'   db <- 10 * tfr_bl$power[["1"]]
+#'
+#'   # Another choice starts from 'tfr' again, not from 'tfr_bl'
+#'   tfr_pc <- eeg_tfr_baseline(tfr, baseline = c(NA, -0.3), mode = "percent")
+#' }
+#'
+#' @seealso \code{\link{eeg_tfr}}
+#' @export
+eeg_tfr_baseline <- function(tfr,
+                             baseline,
+                             mode    = c("mean", "ratio", "logratio",
+                                         "percent", "zscore", "zlogratio"),
+                             verbose = TRUE) {
+  # ---- input checks ----
+  mode <- match.arg(mode)
+  if (!inherits(tfr, "eeg_tfr")) {
+    stop("eeg_tfr_baseline() takes the result of eeg_tfr(). Got: '",
+         class(tfr)[1L], "'.", call. = FALSE)
+  }
+  if (!is.null(tfr$baseline_mode)) {
+    stop("This power is already baseline corrected ('", tfr$baseline_mode,
+         "'). Start again from the result of eeg_tfr().", call. = FALSE)
+  }
+  if (missing(baseline)) {
+    stop("Give the baseline in seconds, for example baseline = c(-0.5, -0.1).",
+         call. = FALSE)
+  }
+  if (length(baseline) != 2L ||
+      !(is.numeric(baseline) || all(is.na(baseline)))) {
+    stop("'baseline' must be c(start, end) in seconds. NA stands for the ",
+         "first or the last time point.", call. = FALSE)
+  }
+
+  # ---- which time points ----
+  times <- tfr$times
+  start <- if (is.na(baseline[1L])) times[1L] else baseline[1L]
+  end   <- if (is.na(baseline[2L])) times[length(times)] else baseline[2L]
+  if (start > end) {
+    stop("The baseline must not start (", start, " s) after it ends (", end,
+         " s).", call. = FALSE)
+  }
+  # 'slack' takes care of rounding in the stored times
+  slack <- 1e-8
+  step  <- tfr$decim / tfr$sampling_rate        # from one time point to the next
+  if (start < times[1L] - step - slack ||
+      end > times[length(times)] + step + slack) {
+    stop("The baseline (", start, " to ", end, " s) reaches outside the data, ",
+         "which goes from ", signif(times[1L], 4), " to ",
+         signif(times[length(times)], 4), " s.", call. = FALSE)
+  }
+  inside <- times >= start - slack & times <= end + slack
+  if (!any(inside)) {
+    stop("No time point lies between ", start, " and ", end, " s. Make the ",
+         "baseline longer.", call. = FALSE)
+  }
+  if (mode %in% c("zscore", "zlogratio") && sum(inside) < 2L) {
+    stop("mode = '", mode, "' needs at least 2 time points in the baseline, ",
+         "and there is 1.", call. = FALSE)
+  }
+
+  # ---- one array at a time: one, or one for each condition ----
+  by_condition <- is.list(tfr$power)
+  powers <- if (by_condition) tfr$power else list(tfr$power)
+  results <- lapply(powers, .tfr_rescale, inside = inside, mode = mode)
+
+  # which channels and frequencies, in any condition
+  anywhere <- function(what) Reduce(`|`, lapply(results, `[[`, what))
+  no_value <- anywhere("no_value")
+  flat     <- anywhere("flat")
+  if (any(no_value)) {
+    warning("Not enough values inside the baseline, so the result is NA at: ",
+            paste(tfr$frequencies[colSums(no_value) > 0], collapse = ", "),
+            " Hz.", call. = FALSE)
+  }
+  if (any(flat)) {
+    warning("The baseline is zero or does not change, so the result holds NaN ",
+            "or Inf for: ",
+            paste(tfr$channels[rowSums(flat) > 0], collapse = ", "), ".",
+            call. = FALSE)
+  }
+
+  out <- tfr
+  out$power <- if (by_condition) lapply(results, `[[`, "power")
+               else results[[1L]]$power
+  out$baseline      <- unname(c(start, end))
+  out$baseline_mode <- mode
+
+  if (verbose) {
+    meaning <- c(mean      = "power - baseline mean",
+                 ratio     = "power / baseline mean",
+                 logratio  = "log10(power / baseline mean)",
+                 percent   = "(power - baseline mean) / baseline mean",
+                 zscore    = "(power - baseline mean) / baseline SD",
+                 zlogratio = "log10(power / baseline mean) / SD of that")
+    cat("\n", strrep("=", 60), "\n", sep = "")
+    cat("Time-frequency baseline correction  [", mode, "]\n", sep = "")
+    cat(strrep("=", 60), "\n")
+    cat("  Baseline:          ", signif(start, 4), "to", signif(end, 4), "s (",
+        sum(inside), "time points )\n")
+    cat("  Each value is now: ", meaning[[mode]], "\n")
+    n_na <- sum(vapply(powers, function(p) sum(is.na(p[, , inside])),
+                       numeric(1)))
+    if (n_na > 0) {
+      cat("  Missing values:    ", n_na, "inside the baseline were left out\n")
+    }
+    if (!is.null(tfr$itc)) cat("  ITC:                not changed\n")
+    cat(strrep("=", 60), "\n\n")
+  }
+  out
+}
+
 #' Print Method for eeg_tfr Objects
 #'
 #' Prints a short summary of a time-frequency result, as made by
@@ -709,6 +962,11 @@ print.eeg_tfr <- function(x, ...) {
       paste0("(", from_to(x$times), " s)"), "\n")
   cat("Sampling rate:     ", x$sampling_rate, "Hz\n")
   cat("Decim:             ", x$decim, "\n")
+  if (!is.null(x$baseline_mode)) {
+    cat("Baseline:          ", paste0(x$baseline_mode, ", ",
+        signif(x$baseline[1L], 4), " to ", signif(x$baseline[2L], 4), " s"),
+        "\n")
+  }
   cat(if (!by_condition) "Power array:       "
       else if (is.null(x$itc)) "Power:              one array per condition,"
       else "Power and ITC:      one array per condition,",

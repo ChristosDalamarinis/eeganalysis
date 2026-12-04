@@ -17,9 +17,9 @@ eeg_tfr(
 )
 }
 \arguments{
-\item{input_obj}{An object of class 'eeg' (continuous data) or 'eeg_epochs'
-(from \code{\link{epoch_eeg}}). Averaged data ('eeg_evoked') is not
-supported yet.}
+\item{input_obj}{An object of class 'eeg' (continuous data), 'eeg_epochs'
+(from \code{\link{epoch_eeg}}) or 'eeg_evoked' (averaged data, from
+\code{\link{average_epochs}}).}
 
 \item{freqs}{Numeric vector. The frequencies to analyse, in Hz, each above 0
 and at most half the sampling rate. There is no default.}
@@ -40,7 +40,8 @@ that touch a bad stretch.)}
 
 \item{by}{Character. Only used for epochs. \code{"event_type"} (default)
 gives one average for each event type, as \code{\link{average_epochs}}
-does; \code{"all"} averages all trials together.}
+does; \code{"all"} averages all trials together. Averaged data keeps the
+conditions it already has.}
 
 \item{channels}{Character or numeric. Which rows are analysed: channel types
 (\code{"eeg"} (default), \code{"eog"}, ..., or \code{"all"} for every row),
@@ -57,21 +58,23 @@ marked bad is still analysed).}
 An object of class 'eeg_tfr', a list with:
 \describe{
 \item{power}{For continuous data, an array, channels x frequencies x time
-points, with the channel names as row names. For epochs, a list with
-one such array for each condition, named after the conditions.}
+points, with the channel names as row names. For epochs and averaged
+data, a list with one such array for each condition, named after the
+conditions.}
 \item{frequencies}{The frequencies in Hz, in the order given.}
-\item{times}{The time of each kept time point, in seconds. For epochs it
-is counted from the event.}
+\item{times}{The time of each kept time point, in seconds. For epochs and
+averaged data it is counted from the event.}
 \item{channels}{The channel names.}
 \item{n_cycles}{The number of cycles of each frequency.}
 \item{sampling_rate}{The sampling rate of the recording, in Hz.}
 \item{decim}{The \code{decim} that was used.}
 \item{method}{"morlet".}
-\item{input_class}{"eeg" or "eeg_epochs".}
+\item{input_class}{"eeg", "eeg_epochs" or "eeg_evoked".}
 \item{itc}{Epochs only. Inter-trial coherence, a list like \code{power},
 with numbers from 0 to 1.}
-\item{conditions}{Epochs only. The condition names.}
-\item{n_trials}{Epochs only. The number of trials of each condition.}
+\item{conditions}{Epochs and averaged data. The condition names.}
+\item{n_trials}{Epochs and averaged data. The number of trials of each
+condition; for averaged data, the number that went into each average.}
 }
 }
 \description{
@@ -79,7 +82,8 @@ Gives the power of every channel at every frequency in \code{freqs} and at
 every time point: not only which frequencies are in the signal, but also
 when. For continuous data this is one result for the whole recording. For
 epochs it is the average over the trials of each condition, together with the
-inter-trial coherence.
+inter-trial coherence. For averaged data it is the power of the average of
+each condition.
 }
 \details{
 For each frequency a Morlet wavelet, a short wave that fades in and out, is
@@ -101,13 +105,21 @@ compare ITC only between conditions with similar numbers of trials. It is
 \code{NaN} where the signal is exactly zero, such as a reference channel kept
 as zeros.
 
+\strong{Averaged data.} The wavelets are slid along the average itself. Only
+what happens at the same moment after the event and at the same point of its
+cycle in every trial survives averaging, so activity that is not locked to the
+event in this way is largely gone. To see it, give \code{eeg_tfr} the epochs
+instead. There is no inter-trial coherence, because there are no single trials
+left. What is left of the noise is larger the fewer trials an average has, so
+compare conditions with similar numbers of trials.
+
 \strong{Width of the wavelets.} At \eqn{f} Hz and \eqn{n} cycles the wavelet
 is a wave under a bell curve with a standard deviation of
 \eqn{n / (2 \pi f)} seconds. More cycles tell neighbouring frequencies apart
 better and neighbouring moments worse. With 7 cycles a 4 Hz wavelet is about
 2.8 s long and a 30 Hz wavelet about 0.37 s. \code{n_cycles = freqs / 2}
 gives every wavelet the same width in time. No wavelet may be longer than
-the recording, or than an epoch.
+the recording, an epoch or the averaged data.
 
 \strong{What the numbers are.} The power is not in uV^2. Each wavelet is
 scaled so that the squared sizes of its samples add up to 2, so a wave of a
@@ -117,7 +129,8 @@ between moments, channels or recordings only at the same frequency, number of
 cycles and sampling rate.
 
 \strong{The ends.} Within half a wavelet of the start or the end of the
-recording, or of each epoch, part of the wavelet has no signal under it, so
+recording, of each epoch or of an average, part of the wavelet has no signal
+under it, so
 those values are less reliable. They are not set to \code{NA}. Cut epochs
 longer than the time you care about, by at least half of the longest wavelet
 on each side (1.4 s at 4 Hz with 7 cycles). The data are not filtered and
@@ -138,12 +151,14 @@ set to \code{NA} there, although wavelets that cross the join mix both sides.
 \strong{Unusable values.} In continuous data, a channel with \code{NA},
 \code{NaN} or \code{Inf} outside the bad stretches is \code{NA} everywhere,
 with a warning. In epochs, a channel with such a value in any trial of a
-condition is \code{NA} for that condition, with a warning.
+condition is \code{NA} for that condition, with a warning, and so is a channel
+with such a value in the average of a condition.
 
 \strong{Size.} The result of continuous data holds channels x frequencies x
 time points numbers of 8 bytes each. 64 channels, 27 frequencies and 10
 minutes at 512 Hz are 4.2 GB. For epochs it holds twice that for each
-condition (power and ITC), with the time points of one epoch. Use
+condition (power and ITC), with the time points of one epoch; for averaged
+data, once that for each condition. Use
 \code{decim}, fewer frequencies or fewer channels to make it smaller.
 \code{decim} only drops values after they are computed. It does not filter,
 so a large \code{decim} can miss fast changes.
@@ -169,6 +184,11 @@ so a large \code{decim} can miss fast changes.
   tfr$conditions                            # "1" "2"
   dim(tfr$power[["1"]])                     # channels x frequencies x times
   plot(tfr$times, tfr$itc[["1"]]["Cz", tfr$frequencies == 10, ], type = "l")
+
+  # Averaged data: the power of what is locked to the event
+  evoked <- average_epochs(epochs)
+  tfr <- eeg_tfr(evoked, freqs = 4:30)
+  plot(tfr$times, tfr$power[["1"]]["Cz", tfr$frequencies == 10, ], type = "l")
 }
 
 }

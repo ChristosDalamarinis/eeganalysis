@@ -38,6 +38,8 @@ in seconds (default: 0.8)}
 
 \item{baseline}{Numeric vector c(start, end) specifying baseline correction
 window in seconds. Set to NULL to skip baseline correction (default: c(-0.2, 0)).
+The samples whose time lies from \code{start} to \code{end}, both included,
+make up the window; a window with no sample inside it is an error.
 The correction is applied to the rows of \code{eeg_obj$channel_types} that are
 \code{"eeg"}, \code{"eog"}, \code{"ecg"}, \code{"emg"} or \code{"bio"}. Rows of
 type \code{"resp"}, \code{"gsr"}, \code{"temp"}, \code{"misc"} and \code{"status"}
@@ -108,11 +110,15 @@ A list of class 'eeg_epochs' containing:
 \describe{
 \item{data}{3D array (channels TIMES timepoints TIMES trials) of epoched data}
 \item{channels}{Character vector of channel names}
-\item{times}{Numeric vector of time points relative to event (seconds)}
+\item{times}{Time of each sample relative to the event (seconds): its number,
+counted from the event, divided by the sampling rate. \code{tmin} and
+\code{tmax} are rounded to the nearest sample, so the first and last time
+can differ from them by up to half a sample}
 \item{events}{Data frame with event information for each epoch}
 \item{sampling_rate}{Numeric sampling rate in Hz}
-\item{tmin}{Start time of epoch window}
-\item{tmax}{End time of epoch window}
+\item{tmin}{Start of the epoch window that was asked for (see \code{times}
+for the time of the first sample)}
+\item{tmax}{End of the epoch window that was asked for}
 \item{baseline}{Baseline correction window used}
 \item{n_epochs}{Total number of epochs extracted}
 \item{rejected}{Logical vector indicating rejected epochs}

@@ -38,9 +38,14 @@
 #  19. Inter-trial coherence
 #  20. Missing values and what is printed
 #  21. Reference numbers
+# Test suites for eeg_tfr() on averaged data:
+#  22. Input checks
+#  23. The result
+#  24. Missing values and what is printed
+#  25. Reference numbers
 #
-# The reference numbers in suites 6, 10, 16 and 21 (and the lengths in suite 2)
-# were measured with the reference implementation in Python, so no test needs
+# The reference numbers in suites 6, 10, 16, 21 and 25 (and the lengths in suite
+# 2) were measured with the reference implementation in Python, so no test needs
 # Python.
 #
 # Author: Christos Dalamarinis
@@ -523,10 +528,10 @@ touched <- function(freq, first, last, n = 600, sfreq = 200, n_cycles = 7) {
 # 11. Input checks
 # ============================================================================
 
-test_that("only continuous data and epochs are taken", {
+test_that("only continuous data, epochs and averaged data are taken", {
   eeg <- make_tfr_eeg()
   for (bad in list(eeg$data, list(),
-                   structure(list(), class = "eeg_evoked"))) {
+                   structure(list(), class = "eeg_tfr"))) {
     expect_error(eeg_tfr(bad, freqs = 10), "continuous data")
   }
 })
@@ -745,7 +750,8 @@ test_that("a frequency with no value left gives a warning", {
 test_that("verbose prints a summary, verbose = FALSE prints nothing", {
   eeg <- mark(make_tfr_eeg(), 301, 320)
   expect_silent(tfr(eeg, freqs = 23, channels = "all"))
-  out <- capture.output(eeg_tfr(eeg, freqs = c(5, 23), channels = "all"))
+  # kept in r, so that only the summary is printed and not the result as well
+  out <- capture.output(r <- eeg_tfr(eeg, freqs = c(5, 23), channels = "all"))
   expect_true(any(grepl("Time-frequency, Morlet wavelets", out)))
   expect_true(any(grepl("Longest wavelet: +445 samples", out)))
   expect_true(any(grepl("Bad annotations: +20 of 600", out)))
@@ -1059,7 +1065,7 @@ test_that("a missing value empties its channel in its condition only", {
 
 test_that("verbose prints a summary of the epochs", {
   ep <- make_tfr_epochs()
-  out <- capture.output(eeg_tfr(ep, freqs = c(5, 23), channels = "all"))
+  out <- capture.output(r <- eeg_tfr(ep, freqs = c(5, 23), channels = "all"))
   expect_true(any(grepl("\\[eeg_epochs\\]", out)))
   expect_true(any(grepl("Conditions: +2 \\(3 trials\\), 1 \\(2 trials\\)", out)))
   expect_true(any(grepl("Longest wavelet: +445 samples", out)))
@@ -1155,6 +1161,245 @@ test_that("reference: power and ITC of two conditions", {
     for (ch in c("A", "B")) {
       expect_lt(max(abs(r$power[[cond]][ch, , at] - power[[cond]][[ch]])), 1e-9)
       expect_lt(max(abs(r$itc[[cond]][ch, , at] - itc[[cond]][[ch]])), 1e-7)
+    }
+  }
+})
+
+# ============================================================================
+# eeg_tfr() on averaged data
+# ============================================================================
+
+# The averages of the two conditions of the five made-up trials, as
+# average_epochs() gives them.
+make_tfr_evoked <- function(ep = make_tfr_epochs()) {
+  average_epochs(ep, return_se = FALSE, verbose = FALSE)
+}
+
+# ============================================================================
+# 22. Averaged data: input checks
+# ============================================================================
+
+test_that("averaged data without one matrix for each condition is refused", {
+  ev <- make_tfr_evoked()
+  unnamed <- ev
+  names(unnamed$evoked) <- NULL
+  shorter <- ev
+  shorter$evoked[["1"]] <- shorter$evoked[["1"]][, 1:500]
+  flat <- ev
+  flat$evoked <- list("1" = 1:600)
+  none <- ev
+  none$evoked <- list()
+  for (bad in list(structure(list(), class = "eeg_evoked"), unnamed, shorter,
+                   flat, none)) {
+    expect_error(tfr(bad, freqs = 10), "named list")
+  }
+})
+
+test_that("a wavelet longer than the averaged data is refused", {
+  expect_error(tfr(make_tfr_evoked(), freqs = c(10, 2), channels = "all"),
+               "longer than the averaged data")
+})
+
+# ============================================================================
+# 23. Averaged data: the result
+# ============================================================================
+
+test_that("one power array for each condition, and no ITC", {
+  r <- tfr(make_tfr_evoked(), freqs = c(5, 7, 23), channels = c("A", "B"))
+  expect_s3_class(r, "eeg_tfr")
+  expect_identical(r$input_class, "eeg_evoked")
+  expect_identical(r$conditions, c("2", "1"))
+  expect_identical(r$n_trials, c(3L, 2L))
+  expect_identical(names(r$power), c("2", "1"))
+  expect_false("itc" %in% names(r))
+  for (part in r$power) {
+    expect_identical(dim(part), c(2L, 3L, 600L))
+    expect_identical(rownames(part), c("A", "B"))
+  }
+  expect_identical(r$times, t600 - 1)                  # counted from the event
+  expect_identical(r$frequencies, c(5, 7, 23))
+})
+
+test_that("it is the power of the average, not the average of the powers", {
+  ep       <- make_tfr_epochs()
+  r        <- tfr(make_tfr_evoked(ep), freqs = c(5, 7, 23), n_cycles = 5)
+  by_trial <- tfr(ep, freqs = c(5, 7, 23), n_cycles = 5)
+  for (ch in c("A", "B")) {
+    for (cond in c("2", "1")) {
+      trials <- which(ep$events$type == cond)
+      want <- one_power(rowMeans(ep$data[ch, , trials]))
+      expect_lt(max(abs(r$power[[cond]][ch, , ] - want)), 1e-9)
+    }
+  }
+  expect_gt(max(abs(r$power[["2"]] - by_trial$power[["2"]])), 10)
+})
+
+test_that("an average gives what the same signal gives as a recording", {
+  ev  <- make_tfr_evoked()
+  eeg <- new_eeg(ev$evoked[["1"]], ev$channels, 200,
+                 channel_types = ev$channel_types)
+  a <- tfr(ev, freqs = c(5, 23), channels = "all")
+  b <- tfr(eeg, freqs = c(5, 23), channels = "all")
+  expect_lt(max(abs(a$power[["1"]] - b$power)), 1e-9)
+})
+
+test_that("what differs in phase from trial to trial cancels in the average", {
+  # 50 trials of a 10 Hz wave: all alike, or with phases spread evenly
+  waves <- function(phase) {
+    as_epochs(array(vapply(phase, function(p) 5 * sin(2 * pi * 10 * t600 + p),
+                           numeric(600)), c(1, 600, 50)), rep(1L, 50))
+  }
+  alike  <- waves(rep(0, 50))
+  spread <- waves(2 * pi * (0:49) / 50)
+  at <- function(x) tfr(x, freqs = 10)$power[["1"]][1, 1, 301]
+  expect_gt(at(make_tfr_evoked(alike)), 100)
+  expect_lt(abs(at(make_tfr_evoked(alike)) / at(alike) - 1), 1e-9)
+  expect_lt(at(make_tfr_evoked(spread)), 1e-12)
+  expect_lt(abs(at(spread) / at(alike) - 1), 1e-3)   # still there trial by trial
+})
+
+test_that("by changes nothing for averaged data", {
+  ev <- make_tfr_evoked()
+  expect_identical(tfr(ev, freqs = 10, by = "all", channels = "all"),
+                   tfr(ev, freqs = 10, channels = "all"))
+})
+
+test_that("decim keeps every decim-th value for averaged data too", {
+  ev   <- make_tfr_evoked()
+  full <- tfr(ev, freqs = c(5, 23), channels = "all")
+  r    <- tfr(ev, freqs = c(5, 23), channels = "all", decim = 7)
+  kept <- seq(1, 600, by = 7)
+  expect_identical(r$times, ev$times[kept])
+  for (cond in r$conditions) {
+    expect_identical(r$power[[cond]], full$power[[cond]][, , kept])
+  }
+})
+
+test_that("channels and exclude work for averaged data", {
+  ev <- make_tfr_evoked()
+  ev$bads <- "B"
+  expect_identical(suppressMessages(tfr(ev, freqs = 10))$channels, c("A", "B"))
+  r <- suppressMessages(tfr(ev, freqs = 10, exclude = "bads"))
+  expect_identical(rownames(r$power[["2"]]), "A")
+  all <- tfr(ev, freqs = 10, channels = "all")
+  two <- suppressMessages(tfr(ev, freqs = 10, channels = c("EOG1", "A")))
+  expect_identical(two$power[["1"]], all$power[["1"]][c("EOG1", "A"), , ,
+                                                      drop = FALSE])
+})
+
+test_that("the number of trials goes with its condition", {
+  ev <- make_tfr_evoked()
+  turned <- ev
+  turned$evoked <- ev$evoked[c("1", "2")]
+  expect_identical(tfr(turned, freqs = 10)$n_trials, c(2L, 3L))
+  one <- ev
+  one$evoked <- ev$evoked["1"]
+  r <- tfr(one, freqs = 10)
+  expect_identical(r$conditions, "1")
+  expect_identical(r$n_trials, 2L)
+})
+
+test_that("averaged data without a count of trials still works", {
+  ev <- make_tfr_evoked()
+  ev$n_trials <- NULL
+  out <- capture.output(r <- eeg_tfr(ev, freqs = 10, channels = "all"))
+  expect_null(r$n_trials)
+  expect_true(any(grepl("Conditions: +2, 1 *$", out)))
+  expect_true(any(grepl("Conditions: +2, 1 *$", capture.output(print(r)))))
+})
+
+# ============================================================================
+# 24. Averaged data: missing values and what is printed
+# ============================================================================
+
+test_that("a missing value empties its channel in that average only", {
+  ev    <- make_tfr_evoked()
+  clean <- tfr(ev, freqs = c(5, 23))
+  for (junk in c(NA, NaN, Inf)) {
+    x <- ev
+    x$evoked[["2"]]["B", 100] <- junk
+    expect_warning(r <- tfr(x, freqs = c(5, 23)), "B in condition 2")
+    expect_true(all(is.na(r$power[["2"]]["B", , ])))
+    expect_identical(r$power[["2"]]["A", , ], clean$power[["2"]]["A", , ])
+    expect_identical(r$power[["1"]], clean$power[["1"]])
+  }
+})
+
+test_that("verbose prints a summary of the averaged data", {
+  ev <- make_tfr_evoked()
+  out <- capture.output(r <- eeg_tfr(ev, freqs = c(5, 23), channels = "all"))
+  expect_true(any(grepl("\\[eeg_evoked\\]", out)))
+  expect_true(any(grepl(
+    "Conditions: +2 \\(average of 3 trials\\), 1 \\(average of 2 trials\\)",
+    out)))
+  expect_true(any(grepl("Signal length: +600 samples", out)))
+  expect_true(any(grepl("Longest wavelet: +445 samples", out)))
+  expect_true(any(grepl("up to 1.11 s at each end *$", out)))
+  expect_true(any(grepl("power, 2 x 3 x 2 x 600 \\(0.0576 MB\\)", out)))
+  expect_true(any(grepl("only what is locked to the event", out)))
+  expect_false(any(grepl("ITC", out)))
+  expect_silent(tfr(ev, freqs = 5, channels = "all"))
+})
+
+test_that("printing a result of averaged data gives a summary", {
+  r <- tfr(make_tfr_evoked(), freqs = c(5, 7, 23), channels = "all")
+  out <- capture.output(back <- print(r))
+  expect_identical(back, r)
+  expect_lt(length(out), 22)
+  expect_true(any(grepl("Input class: +eeg_evoked", out)))
+  expect_true(any(grepl(
+    "Conditions: +2 \\(average of 3 trials\\), 1 \\(average of 2 trials\\)",
+    out)))
+  expect_true(any(grepl("Power: +one array per condition, 3 x 3 x 600", out)))
+  expect_false(any(grepl("ITC", out)))
+  expect_true(any(grepl("Missing values: +no", out)))
+  r$power[["1"]][1, 1, 1] <- NA
+  expect_true(any(grepl("Missing values: +yes", capture.output(print(r)))))
+})
+
+# ============================================================================
+# 25. Averaged data: reference numbers
+# ============================================================================
+# The averages of the five trials at the first sample, sample 40, sample 301 and
+# the last sample, with the default 7 cycles. Rows are 5, 7 and 23 Hz.
+
+test_that("reference: power of the averages of two conditions", {
+  r  <- tfr(make_tfr_evoked(), freqs = c(5, 7, 23))
+  at <- c(1, 40, 301, 600)
+  power <- list(
+    "2" = list(
+      A = rbind(
+        c(0.1267591436042258, 0.058560383126071425, 0.00087453675567054998,
+          0.12766803106431518),
+        c(0.40714262971195608, 1.2551605683977951, 1.5868034744907804,
+          0.43406956742277392),
+        c(0.76315399633575387, 3.1326328272844104, 3.1328365740033211,
+          0.94161518794534915)),
+      B = rbind(
+        c(347.39512773064359, 968.53969584028835, 1541.5654741262249,
+          668.1953092249264),
+        c(72.118039091815589, 54.997699674180744, 20.167834337521487,
+          195.89510985708824),
+        c(2.5773660197980131, 1.2762122021348677e-07, 2.5246759020116203e-10,
+          20.488436342598174))),
+    "1" = list(
+      A = rbind(
+        c(7.4691273698167029, 3.600059717766257, 0.081696175273595781,
+          7.5720507001205641),
+        c(35.233457626675659, 116.15776497445403, 148.2315624278931,
+          40.976369298627596),
+        c(3.3020679479341331, 15.829346473170082, 15.830152296172225,
+          5.4919591473010154)),
+      B = rbind(
+        c(406.27130772441683, 1132.3970001954387, 1802.210327619799,
+          757.83643069051504),
+        c(84.365820780415987, 64.306224806742378, 23.577768681967299,
+          216.81597516659295),
+        c(3.0142667507696346, 1.4935594379117264e-07, 2.9204590701918137e-10,
+          21.670686662939005))))
+  for (cond in c("2", "1")) {
+    for (ch in c("A", "B")) {
+      expect_lt(max(abs(r$power[[cond]][ch, , at] - power[[cond]][[ch]])), 1e-9)
     }
   }
 })

@@ -2612,3 +2612,104 @@ test_that("times and baseline-corrected values match reference numbers", {
     expect_equal(sum(ep$data^2), p$squares, tolerance = 1e-9)
   }
 })
+
+# ============================================================================
+# TEST SUITE 5: which samples reject_tmin and reject_tmax look at
+# ============================================================================
+
+# One event for every entry of 'at', and one more with no spike. The epoch of
+# event k has a single large sample, at[k] samples after its event. Returns the
+# entries of 'at' whose epoch was thrown out.
+thrown_out <- function(sr, at, tmin, tmax, ...) {
+  gap    <- as.integer(ceiling((tmax - tmin) * sr)) + 10L
+  events <- gap * seq_len(length(at) + 1L)
+  x <- matrix(0, 1, gap * (length(at) + 3L))
+  x[1, events[seq_along(at)] + at] <- 500
+  eeg <- make_mock_eeg(n_channels = 1, n_timepoints = ncol(x), sr = sr,
+                       event_onsets = events,
+                       event_types = rep("1", length(events)), data_values = x)
+  ep <- epoch_eeg(eeg, tmin = tmin, tmax = tmax, baseline = NULL,
+                  reject_threshold = 100, verbose = FALSE, ...)
+  at[!(events[seq_along(at)] %in% ep$events$onset)]
+}
+
+# ----------------------------------------------------------------------------
+# Test 5.1: the closest sample outside the rejection window is not looked at
+# ----------------------------------------------------------------------------
+test_that("epoch_eeg ignores a sample just outside the rejection window", {
+  # at 256 Hz, -0.1 s lies between samples -26 and -25, and 0.3 s between
+  # samples 76 and 77; -26 and 77 are the closest ones, and both are outside
+  expect_equal(thrown_out(256, c(-26L, -25L, 76L, 77L), -0.2, 0.5,
+                          reject_tmin = -0.1, reject_tmax = 0.3),
+               c(-25L, 76L))
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.2: both ends belong to the rejection window
+# ----------------------------------------------------------------------------
+test_that("epoch_eeg looks at a sample sitting on an end of the window", {
+  at <- c(-65L, -64L, 64L, 65L)
+  expect_equal(thrown_out(256, at, -0.5, 0.5,
+                          reject_tmin = -0.25, reject_tmax = 0.25),
+               c(-64L, 64L))
+  # -0.35 + 0.1 and 0.35 - 0.1 miss -0.25 and 0.25 by computer rounding
+  expect_equal(thrown_out(256, at, -0.5, 0.5,
+                          reject_tmin = -0.35 + 0.1, reject_tmax = 0.35 - 0.1),
+               c(-64L, 64L))
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.3: the same rule at any sampling rate
+# ----------------------------------------------------------------------------
+test_that("the rejection window holds the samples inside it at any rate", {
+  for (sr in c(128, 250, 256, 500, 512, 600.614990234375, 1000, 2048)) {
+    at <- as.integer(c(round(-0.1 * sr) + (-3:3), round(0.2991 * sr) + (-3:3)))
+    inside <- at[at / sr >= -0.1 - 1e-8 & at / sr <= 0.2991 + 1e-8]
+    expect_equal(thrown_out(sr, at, -0.2, 0.5,
+                            reject_tmin = -0.1, reject_tmax = 0.2991),
+                 inside, info = paste("sampling rate", sr))
+  }
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.4: the whole epoch, also where its ends lie outside tmin and tmax
+# ----------------------------------------------------------------------------
+test_that("a rejection limit equal to tmin or tmax reaches the end sample", {
+  # at 256 Hz the epoch from -0.1 to 0.3 s starts at sample -26 (-0.1016 s)
+  # and ends at sample 77 (0.3008 s)
+  ends <- c(-26L, 77L)
+  expect_equal(thrown_out(256, ends, -0.1, 0.3), ends)
+  expect_equal(thrown_out(256, ends, -0.1, 0.3, reject_tmin = -0.1), ends)
+  expect_equal(thrown_out(256, ends, -0.1, 0.3, reject_tmax = 0.3), ends)
+  expect_equal(thrown_out(256, ends, -0.1, 0.3,
+                          reject_tmin = -0.1, reject_tmax = 0.3), ends)
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.5: the flat check uses the same window
+# ----------------------------------------------------------------------------
+test_that("flat_threshold looks at the samples inside the rejection window", {
+  x <- matrix(0, 1, 1500)
+  x[1, 400 - 26] <- 50   # event 1 moves only just before the window
+  x[1, 900]      <- 50   # event 2 moves inside it
+  eeg <- make_mock_eeg(n_channels = 1, n_timepoints = 1500, sr = 256,
+                       event_onsets = c(400L, 900L), event_types = c("1", "1"),
+                       data_values = x)
+  ep <- epoch_eeg(eeg, tmin = -0.2, tmax = 0.5, baseline = NULL,
+                  flat_threshold = 1, reject_tmin = -0.1, reject_tmax = 0.3,
+                  verbose = FALSE)
+  expect_equal(ep$events$onset, 900L)
+})
+
+# ----------------------------------------------------------------------------
+# Test 5.6: a window that holds no sample
+# ----------------------------------------------------------------------------
+test_that("a rejection window without a sample is an error", {
+  eeg <- make_mock_eeg(n_timepoints = 2000)
+  # at 256 Hz there is no sample between 0.001 and 0.003 s
+  expect_error(
+    epoch_eeg(eeg, tmin = -0.2, tmax = 0.5, reject_threshold = 100,
+              reject_tmin = 0.001, reject_tmax = 0.003, verbose = FALSE),
+    "rejection window"
+  )
+})

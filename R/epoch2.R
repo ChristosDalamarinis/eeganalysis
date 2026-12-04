@@ -353,6 +353,8 @@ inspect_triggers <- function(eeg_obj,                             # EEG object w
 #'   in seconds (default: 0.8)
 #' @param baseline Numeric vector c(start, end) specifying baseline correction
 #'   window in seconds. Set to NULL to skip baseline correction (default: c(-0.2, 0)).
+#'   The samples whose time lies from \code{start} to \code{end}, both included,
+#'   make up the window; a window with no sample inside it is an error.
 #'   The correction is applied to the rows of \code{eeg_obj$channel_types} that are
 #'   \code{"eeg"}, \code{"eog"}, \code{"ecg"}, \code{"emg"} or \code{"bio"}. Rows of
 #'   type \code{"resp"}, \code{"gsr"}, \code{"temp"}, \code{"misc"} and \code{"status"}
@@ -411,11 +413,15 @@ inspect_triggers <- function(eeg_obj,                             # EEG object w
 #'   \describe{
 #'     \item{data}{3D array (channels TIMES timepoints TIMES trials) of epoched data}
 #'     \item{channels}{Character vector of channel names}
-#'     \item{times}{Numeric vector of time points relative to event (seconds)}
+#'     \item{times}{Time of each sample relative to the event (seconds): its number,
+#'       counted from the event, divided by the sampling rate. \code{tmin} and
+#'       \code{tmax} are rounded to the nearest sample, so the first and last time
+#'       can differ from them by up to half a sample}
 #'     \item{events}{Data frame with event information for each epoch}
 #'     \item{sampling_rate}{Numeric sampling rate in Hz}
-#'     \item{tmin}{Start time of epoch window}
-#'     \item{tmax}{End time of epoch window}
+#'     \item{tmin}{Start of the epoch window that was asked for (see \code{times}
+#'       for the time of the first sample)}
+#'     \item{tmax}{End of the epoch window that was asked for}
 #'     \item{baseline}{Baseline correction window used}
 #'     \item{n_epochs}{Total number of epochs extracted}
 #'     \item{rejected}{Logical vector indicating rejected epochs}
@@ -551,17 +557,25 @@ epoch_eeg <- function(eeg_obj,                                           # Loade
   smax <- round(tmax * eeg_obj$sampling_rate)
   n_samples_epoch <- smax - smin + 1
   
-  epoch_times <- seq(tmin, tmax, length.out = n_samples_epoch)
-  
+  # The time of each sample that is cut out. tmin and tmax are rounded to the
+  # nearest sample above, so the first and last time can differ from them by up
+  # to half a sample.
+  epoch_times <- (smin:smax) / eeg_obj$sampling_rate
+
   n_channels <- length(eeg_obj$channels)
   n_timepoints <- ncol(eeg_obj$data)
   n_trials <- nrow(selected_events)
   
   # ========== CALCULATE BASELINE INDICES ==========
   if (!is.null(baseline)) {
-    baseline_smin <- which.min(abs(epoch_times - baseline[1]))
-    baseline_smax <- which.min(abs(epoch_times - baseline[2]))
-    baseline_indices <- baseline_smin:baseline_smax
+    # every sample from baseline[1] to baseline[2], both ends included; the
+    # 1e-8 s keeps a sample that sits on an end in spite of computer rounding
+    baseline_indices <- which(epoch_times >= baseline[1] - 1e-8 &
+                              epoch_times <= baseline[2] + 1e-8)
+    if (length(baseline_indices) == 0L) {
+      stop("No time point lies between ", baseline[1], " and ", baseline[2],
+           " s. Make the baseline longer.", call. = FALSE)
+    }
   } else {
     baseline_indices <- NULL
   }

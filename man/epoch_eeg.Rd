@@ -63,11 +63,16 @@ any eligible channel (same \code{channel_types}/\code{bads} restriction as
 \code{reject_threshold}, see above) falls below this value are rejected
 as flat/dead. Set to NULL to disable (default: NULL)}
 
-\item{reject_tmin}{Numeric. Start of the rejection window in seconds. Only this portion
-of the epoch is used when checking rejection and flat thresholds. Set to NULL to use tmin (default: NULL)}
+\item{reject_tmin}{Numeric. Start of the rejection window in seconds. Only the
+samples inside the window, from \code{reject_tmin} to \code{reject_tmax} with
+both ends included, are used when checking the rejection and flat
+thresholds. NULL (default), or a value equal to \code{tmin}, starts at the
+first sample of the epoch.}
 
-\item{reject_tmax}{Numeric. End of the rejection window in seconds. Only this portion
-of the epoch is used when checking rejection and flat thresholds. Set to NULL to use tmax (default: NULL)}
+\item{reject_tmax}{Numeric. End of the rejection window in seconds. NULL
+(default), or a value equal to \code{tmax}, ends at the last sample of the
+epoch. The last sample inside the window is checked; when
+\code{reject_tmax} is set, MNE-Python leaves that sample unchecked.}
 
 \item{detrend}{Numeric or NULL. Detrending applied to each epoch per channel before baseline
 correction. NULL = off (default), 0 = mean removal, 1 = linear detrending.

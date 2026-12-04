@@ -6,12 +6,14 @@
 # eeg_tfr(). It rests on two internal helpers: .morlet_wavelets(), which makes
 # the wavelets (a wave of one frequency multiplied by a bell curve, so that it
 # fades in and out), and .convolve_wavelets(), which slides them along the
-# signal.
+# signal. eeg_tfr_baseline() then compares the power with the power in a stretch
+# of time called the baseline.
 #
 # Functions tested:
 #   1. .morlet_wavelets()
 #   2. .convolve_wavelets()
 #   3. eeg_tfr() and print.eeg_tfr()
+#   4. eeg_tfr_baseline()
 #
 # Test suites for .morlet_wavelets():
 #   1. Input checks
@@ -43,10 +45,17 @@
 #  23. The result
 #  24. Missing values and what is printed
 #  25. Reference numbers
+# Test suites for eeg_tfr_baseline():
+#  26. Input checks
+#  27. What each mode computes
+#  28. Which time points make the baseline
+#  29. The result
+#  30. Missing values, a baseline of zero, and what is printed
+#  31. Reference numbers
 #
-# The reference numbers in suites 6, 10, 16, 21 and 25 (and the lengths in suite
-# 2) were measured with the reference implementation in Python, so no test needs
-# Python.
+# The reference numbers in suites 6, 10, 16, 21, 25 and 31 (and the lengths in
+# suite 2) were measured with the reference implementation in Python, so no test
+# needs Python.
 #
 # Author: Christos Dalamarinis
 # Date: Dec 2026
@@ -1400,6 +1409,454 @@ test_that("reference: power of the averages of two conditions", {
   for (cond in c("2", "1")) {
     for (ch in c("A", "B")) {
       expect_lt(max(abs(r$power[[cond]][ch, , at] - power[[cond]][[ch]])), 1e-9)
+    }
+  }
+})
+
+# ============================================================================
+# eeg_tfr_baseline()
+# ============================================================================
+
+MODES <- c("mean", "ratio", "logratio", "percent", "zscore", "zlogratio")
+
+# The power of a result made by hand, so that every number can be worked out:
+# channels A and B, two frequencies, five time points.
+make_power <- function() {
+  p <- array(0, c(2, 2, 5), dimnames = list(c("A", "B"), NULL, NULL))
+  p["A", 1, ] <- c(1, 2, 6, 12, 3)
+  p["A", 2, ] <- c(10, 30, 20, 40, 5)
+  p["B", 1, ] <- c(4, 4, 10, 1, 100)
+  p["B", 2, ] <- c(2, 8, 5, 50, 0.5)
+  p
+}
+
+# That power as a result of eeg_tfr(): 10 Hz sampling, from -0.2 to 0.2 s.
+make_result <- function(power = make_power(), times = (-2:2) / 10) {
+  structure(list(power = power, frequencies = c(8, 12), times = times,
+                 channels = c("A", "B"), n_cycles = c(7, 7),
+                 sampling_rate = 10, decim = 1, method = "morlet",
+                 input_class = "eeg"),
+            class = "eeg_tfr")
+}
+
+# eeg_tfr_baseline() without its printout.
+bl <- function(...) eeg_tfr_baseline(..., verbose = FALSE)
+
+# The same correction done the long way, one channel and frequency at a time.
+# 'inside' says which time points are the baseline.
+by_hand <- function(power, inside, mode) {
+  spread <- function(v) sqrt(mean((v - mean(v))^2))
+  out <- power
+  for (i in seq_len(dim(power)[1L])) {
+    for (k in seq_len(dim(power)[2L])) {
+      v <- power[i, k, ]
+      b <- v[inside]
+      m <- mean(b)
+      out[i, k, ] <- switch(mode,
+        mean      = v - m,
+        ratio     = v / m,
+        logratio  = log10(v / m),
+        percent   = (v - m) / m,
+        zscore    = (v - m) / spread(b),
+        zlogratio = log10(v / m) / spread(log10(b / m)))
+    }
+  }
+  out
+}
+
+# Five trials whose strength changes over time, so that every baseline has a
+# spread to divide by.
+make_swelling <- function() {
+  w <- 2 * pi
+  x <- vapply(1:5, function(k) {
+    rbind(
+      A = (2 + sin(w * 1.3 * t600 + k)) * sin(w * 7 * t600 + k) +
+        (1 + 0.5 * cos(w * 2.1 * t600 + k)) * cos(w * 23 * t600 + k * k) +
+        cos(w * 5 * t600),
+      B = (3 + 2 * cos(w * 0.9 * t600 + 2 * k)) * cos(w * 5 * t600 + 0.3 * k) +
+        sin(w * (7 + k / 10) * t600) +
+        (0.5 + 0.4 * sin(w * 1.7 * t600 + k)) * sin(w * 23 * t600 + 3 * k))
+  }, matrix(0, 2, 600))
+  as_epochs(x)
+}
+
+# ============================================================================
+# 26. Baseline: input checks
+# ============================================================================
+
+test_that("only a result of eeg_tfr() can be baseline corrected", {
+  for (bad in list(make_tfr_eeg(), make_power(), list(), make_tfr_epochs())) {
+    expect_error(bl(bad, c(-0.2, 0)), "takes the result of eeg_tfr")
+  }
+})
+
+test_that("the baseline must be given, as a start and an end in seconds", {
+  r <- make_result()
+  expect_error(bl(r), "Give the baseline")
+  for (bad in list(0, c(-0.2, -0.1, 0), "a", c("-0.2", "0"), NULL,
+                   list(-0.2, 0))) {
+    expect_error(bl(r, bad), "c\\(start, end\\)")
+  }
+  expect_error(bl(r, c(0.1, -0.1)), "must not start")
+})
+
+test_that("a baseline that reaches outside the data is refused", {
+  r <- make_result()
+  for (bad in list(c(-0.31, 0), c(0, 0.31), c(-5, 0), c(-Inf, 0), c(0, Inf))) {
+    expect_error(bl(r, bad), "outside the data")
+  }
+})
+
+test_that("a baseline with no time point, or too few, is refused", {
+  r <- make_result()
+  expect_error(bl(r, c(0.02, 0.08)), "No time point")
+  for (m in c("zscore", "zlogratio")) {
+    expect_error(bl(r, c(0, 0), m), "at least 2 time points")
+  }
+  # one time point is enough for the other modes
+  expect_equal(bl(r, c(0, 0), "ratio")$power,
+               by_hand(r$power, 3, "ratio"), tolerance = 1e-12)
+})
+
+test_that("an unknown mode, and a second correction, are refused", {
+  r <- make_result()
+  expect_error(bl(r, c(-0.2, 0), "decibel"))
+  once <- bl(r, c(-0.2, 0), "logratio")
+  expect_error(bl(once, c(-0.2, 0)), "already baseline corrected \\('logratio")
+})
+
+# ============================================================================
+# 27. Baseline: what each mode computes
+# ============================================================================
+
+test_that("every mode computes what it says, channel by channel", {
+  r <- make_result()
+  for (m in MODES) {
+    got <- bl(r, c(-0.2, 0), m)$power
+    expect_equal(got, by_hand(r$power, 1:3, m), tolerance = 1e-12)
+  }
+})
+
+test_that("the standard deviation divides by the number of values", {
+  r <- make_result()
+  # channel A at the first frequency: baseline 1, 2, 6, with mean 3
+  expect_equal(bl(r, c(-0.2, 0))$power["A", 1, ], c(-2, -1, 3, 9, 0))
+  expect_equal(bl(r, c(-0.2, 0), "zscore")$power["A", 1, ],
+               c(-2, -1, 3, 9, 0) / sqrt((4 + 1 + 9) / 3))
+})
+
+test_that("the default mode is 'mean'", {
+  r <- bl(make_result(), c(-0.2, 0))
+  expect_identical(r$baseline_mode, "mean")
+  expect_identical(r$power, bl(make_result(), c(-0.2, 0), "mean")$power)
+})
+
+# ============================================================================
+# 28. Baseline: which time points
+# ============================================================================
+
+test_that("the time points at both ends are included", {
+  r <- make_result()
+  expect_equal(bl(r, c(-0.1, 0.1), "ratio")$power,
+               by_hand(r$power, 2:4, "ratio"), tolerance = 1e-12)
+  # ends between two time points: only what lies between them
+  expect_equal(bl(r, c(-0.15, 0.05), "ratio")$power,
+               by_hand(r$power, 2:3, "ratio"), tolerance = 1e-12)
+})
+
+test_that("NA stands for the first or the last time point", {
+  r <- make_result()
+  cases <- list(list(c(NA, 0), c(-0.2, 0)),
+                list(c(0, NA), c(0, 0.2)),
+                list(c(NA, NA), c(-0.2, 0.2)))
+  for (case in cases) {
+    got <- bl(r, case[[1]], "percent")
+    expect_identical(got$power, bl(r, case[[2]], "percent")$power)
+    expect_identical(got$baseline, case[[2]])
+  }
+})
+
+test_that("a baseline may reach one time step beyond the data", {
+  r <- make_result()
+  early <- bl(r, c(-0.3, 0), "ratio")
+  expect_identical(early$power, bl(r, c(-0.2, 0), "ratio")$power)
+  expect_identical(early$baseline, c(-0.3, 0))
+  expect_identical(bl(r, c(0, 0.3), "ratio")$power,
+                   bl(r, c(0, 0.2), "ratio")$power)
+  # the step is that of the kept time points: 'decim' samples
+  r$sampling_rate <- 100
+  r$decim <- 10
+  expect_identical(bl(r, c(-0.3, 0), "ratio")$power, early$power)
+  expect_error(bl(r, c(-0.31, 0)), "outside the data")
+})
+
+test_that("rounding in the stored times does not lose a time point", {
+  r <- make_result(times = c(-0.2, -0.1 - 1e-12, 1e-12, 0.1, 0.2))
+  expect_equal(bl(r, c(-0.1, 0), "ratio")$power,
+               by_hand(r$power, 2:3, "ratio"), tolerance = 1e-12)
+})
+
+# ============================================================================
+# 29. Baseline: the result
+# ============================================================================
+
+test_that("only the power changes, and the baseline is written down", {
+  before <- make_result()
+  after  <- bl(before, c(-0.2, 0), "logratio")
+  expect_s3_class(after, "eeg_tfr")
+  expect_identical(dim(after$power), dim(before$power))
+  expect_identical(dimnames(after$power), dimnames(before$power))
+  expect_identical(after$baseline, c(-0.2, 0))
+  expect_identical(after$baseline_mode, "logratio")
+  same <- setdiff(names(before), "power")
+  expect_identical(after[same], before[same])
+  expect_identical(names(after), c(names(before), "baseline", "baseline_mode"))
+})
+
+test_that("each condition of epochs has its own baseline, and ITC stays", {
+  r <- tfr(make_swelling(), freqs = c(7, 23), n_cycles = 3)
+  after  <- bl(r, c(-0.5, -0.1), "percent")
+  inside <- r$times >= -0.5 - 1e-9 & r$times <= -0.1 + 1e-9
+  expect_identical(names(after$power), c("2", "1"))
+  for (cond in c("2", "1")) {
+    expect_equal(after$power[[cond]],
+                 by_hand(r$power[[cond]], inside, "percent"),
+                 tolerance = 1e-12)
+  }
+  expect_identical(after$itc, r$itc)
+  expect_identical(after$n_trials, r$n_trials)
+})
+
+test_that("averaged data can be baseline corrected", {
+  r <- tfr(make_tfr_evoked(make_swelling()), freqs = c(7, 23), n_cycles = 3)
+  after  <- bl(r, c(-0.5, -0.1), "logratio")
+  inside <- r$times >= -0.5 - 1e-9 & r$times <= -0.1 + 1e-9
+  expect_equal(after$power[["1"]],
+               by_hand(r$power[["1"]], inside, "logratio"), tolerance = 1e-12)
+  expect_false("itc" %in% names(after))
+})
+
+test_that("continuous data can be baseline corrected", {
+  r <- tfr(make_tfr_eeg(), freqs = c(7, 23))
+  after <- bl(r, c(0.5, 1.5), "ratio")
+  inside <- r$times >= 0.5 - 1e-9 & r$times <= 1.5 + 1e-9
+  # inside its own baseline the ratio averages to 1
+  expect_equal(unname(apply(after$power[, , inside], c(1, 2), mean)),
+               matrix(1, 2, 2), tolerance = 1e-12)
+  expect_identical(rownames(after$power), c("A", "B"))
+})
+
+# ============================================================================
+# 30. Baseline: missing values, a baseline of zero, and what is printed
+# ============================================================================
+
+test_that("missing values inside the baseline are left out", {
+  p <- make_power()
+  p["A", 1, 2] <- NA
+  for (m in c("percent", "zscore")) {
+    expect_silent(got <- bl(make_result(p), c(-0.2, 0), m)$power)
+    # the same as a baseline of the time points 1 and 3 only
+    expect_equal(got["A", 1, c(1, 3, 4, 5)],
+                 by_hand(make_power(), c(1, 3), m)["A", 1, c(1, 3, 4, 5)],
+                 tolerance = 1e-12)
+    expect_true(is.na(got["A", 1, 2]))
+    expect_equal(got["B", , ], by_hand(make_power(), 1:3, m)["B", , ],
+                 tolerance = 1e-12)
+  }
+})
+
+test_that("with no value in the baseline the result is NA, with a warning", {
+  p <- make_power()
+  p["B", 1, 1:3] <- NA
+  for (m in MODES) {
+    expect_warning(got <- bl(make_result(p), c(-0.2, 0), m),
+                   "NA at: 8 Hz")
+    expect_true(all(is.na(got$power["B", 1, ])))
+    expect_false(any(is.nan(got$power["B", 1, ])))
+    expect_false(anyNA(got$power["A", , ]))
+  }
+})
+
+test_that("the z modes need two values in the baseline", {
+  p <- make_power()
+  p["A", 2, 1:2] <- NA
+  for (m in c("zscore", "zlogratio")) {
+    expect_warning(got <- bl(make_result(p), c(-0.2, 0), m), "NA at: 12 Hz")
+    expect_true(all(is.na(got$power["A", 2, ])))
+  }
+  expect_silent(bl(make_result(p), c(-0.2, 0), "ratio"))
+})
+
+test_that("a missing value in any condition is reported", {
+  r <- make_result()
+  p <- make_power()
+  p["A", 1, 1:3] <- NA
+  r$input_class <- "eeg_evoked"
+  r$conditions <- c("1", "2")
+  r$power <- list("1" = make_power(), "2" = p)
+  expect_warning(bl(r, c(-0.2, 0)), "NA at: 8 Hz")
+})
+
+test_that("a channel that is NA everywhere stays NA without a warning", {
+  p <- make_power()
+  p["B", , ] <- NA
+  for (m in MODES) {
+    expect_silent(got <- bl(make_result(p), c(-0.2, 0), m))
+    expect_true(all(is.na(got$power["B", , ])))
+  }
+})
+
+test_that("a baseline of zero gives NaN with a warning, but not for 'mean'", {
+  p <- make_power()
+  p["B", , ] <- 0
+  expect_silent(got <- bl(make_result(p), c(-0.2, 0), "mean"))
+  expect_true(all(got$power["B", , ] == 0))
+  for (m in setdiff(MODES, "mean")) {
+    expect_warning(got <- bl(make_result(p), c(-0.2, 0), m),
+                   "zero or does not change, .*: B\\.")
+    expect_true(all(is.nan(got$power["B", , ])))
+  }
+})
+
+test_that("a baseline that does not change gives a warning in the z modes", {
+  p <- make_power()
+  p["A", 1, 1:3] <- 5
+  for (m in c("zscore", "zlogratio")) {
+    expect_warning(bl(make_result(p), c(-0.2, 0), m), "does not change, .*: A")
+  }
+  expect_silent(bl(make_result(p), c(-0.2, 0), "percent"))
+})
+
+test_that("verbose prints a summary of the correction", {
+  p <- make_power()
+  p["A", 1, 2] <- NA
+  out <- capture.output(r <- eeg_tfr_baseline(make_result(p), c(NA, 0),
+                                              "percent"))
+  expect_true(any(grepl("\\[percent\\]", out)))
+  expect_true(any(grepl("Baseline: +-0.2 to 0 s \\( 3 time points", out)))
+  expect_true(any(grepl("\\(power - baseline mean\\) / baseline mean", out)))
+  expect_true(any(grepl("1 inside the baseline were left out", out)))
+  expect_false(any(grepl("ITC", out)))
+  expect_silent(bl(make_result(), c(-0.2, 0)))
+
+  ep <- tfr(make_swelling(), freqs = 7, n_cycles = 3)
+  out <- capture.output(r <- eeg_tfr_baseline(ep, c(-0.5, -0.1)))
+  expect_true(any(grepl("ITC: +not changed", out)))
+  expect_false(any(grepl("left out", out)))
+})
+
+test_that("printing a corrected result names the mode and the baseline", {
+  r <- make_result()
+  expect_false(any(grepl("Baseline", capture.output(print(r)))))
+  out <- capture.output(print(bl(r, c(-0.2, 0), "logratio")))
+  expect_true(any(grepl("Baseline: +logratio, -0.2 to 0 s", out)))
+})
+
+# ============================================================================
+# 31. Baseline: reference numbers
+# ============================================================================
+# The average power over the three trials of type 1, baseline -0.5 to -0.1 s, at
+# the first sample, sample 161, sample 301 and the last sample. Rows are 5, 7
+# and 23 Hz.
+
+test_that("reference: every mode on the power of one condition", {
+  r  <- tfr(make_swelling(), freqs = c(5, 7, 23))
+  at <- c(1, 161, 301, 600)
+  reference <- list(
+    mean = list(
+      A = rbind(
+        c(-18.641750172580288, -0.64497403291973909,
+          90.772952786568084, 27.341802668761268),
+        c(-208.75996411986719, -15.137181492333228,
+          15.901790498120905, -135.48886088043051),
+        c(-14.350740356240699, 3.1060517469782316,
+          -6.5295846066214454, -13.835511655551993)),
+      B = rbind(
+        c(-705.25972130497553, -25.962638175943038,
+          -37.157210004310528, -565.77212238522134),
+        c(-38.217348526560862, -53.181512697212405,
+          22.469419348861258, -29.088743761528544),
+        c(-1.6764022878358367, -1.933012958495359,
+          2.0028314479157214, -1.683137005650577))),
+    ratio = list(
+      A = rbind(
+        c(0.56957068331123517, 0.98510785040559234,
+          3.0959051419545967, 1.6313094709886351),
+        c(0.15471220859142609, 0.93870819644106562,
+          1.0643877739022818, 0.45139346781874951),
+        c(0.27815623076641272, 1.156234733875477,
+          0.67156119844900219, 0.30407228931740754)),
+      B = rbind(
+        c(0.17980853895758794, 0.96980639402085755,
+          0.95678751325071576, 0.342027554306429),
+        c(0.59627040661030906, 0.4381883797571135,
+          1.2373678417568272, 0.69270535126483679),
+        c(0.61103016331345594, 0.55148967510085967,
+          1.4647100680184355, 0.60946752998401132))),
+    logratio = list(
+      A = rbind(
+        c(-0.24445237260824798, -0.0065162199877188756,
+          0.49078764550026038, 0.21253635760275508),
+        c(-0.81047541406609425, -0.027469390024220781,
+          0.027099877381353079, -0.34544472995209441),
+        c(-0.55571120731343382, 0.063046011660681148,
+          -0.17291440453264362, -0.51702315612976057)),
+      B = rbind(
+        c(-0.74518968783023543, -0.013314956868440961,
+          -0.019184501166802963, -0.46593890505148505),
+        c(-0.22455674451099744, -0.35833914360388136,
+          0.092498824849457401, -0.15945145735260391),
+        c(-0.21393735041660827, -0.25846261393765713,
+          0.16575166679176395, -0.2150494269191052))),
+    percent = list(
+      A = rbind(
+        c(-0.43042931668876488, -0.014892149594407647,
+          2.0959051419545967, 0.6313094709886351),
+        c(-0.84528779140857391, -0.061291803558934412,
+          0.064387773902281786, -0.54860653218125055),
+        c(-0.72184376923358728, 0.15623473387547712,
+          -0.32843880155099781, -0.6959277106825924)),
+      B = rbind(
+        c(-0.82019146104241203, -0.030193605979142418,
+          -0.043212486749284275, -0.65797244569357094),
+        c(-0.40372959338969094, -0.56181162024288656,
+          0.23736784175682718, -0.30729464873516327),
+        c(-0.38896983668654406, -0.44851032489914028,
+          0.46471006801843556, -0.39053247001598868))),
+    zscore = list(
+      A = rbind(
+        c(-3.0219894120883692, -0.10455588560682887,
+          14.715083062774305, 4.4323433909086312),
+        c(-10.55797788611746, -0.76555879920747316,
+          0.804228689809664, -6.8523119508176515),
+        c(-3.0125954618591964, 0.65204143932387815,
+          -1.3707304616642384, -2.9044354919215194)),
+      B = rbind(
+        c(-15.784876519321095, -0.58108669096367627,
+          -0.83163968393835774, -12.662913845980242),
+        c(-0.87719877472863961, -1.2206696585397145,
+          0.51573821527641128, -0.6676708712085111),
+        c(-0.81886015862963435, -0.944204925817694,
+          0.97830866078446332, -0.82214981776343543))),
+    zlogratio = list(
+      A = rbind(
+        c(-4.0343938285284286, -0.10754241173153424,
+          8.0998626726253402, 3.5076582006614374),
+        c(-22.68177723297558, -0.76875198734194716,
+          0.75841089209731116, -9.6675362078779159),
+        c(-4.8237123718462573, 0.54725516138756358,
+          -1.5009403111499533, -4.4878904041024112)),
+      B = rbind(
+        c(-32.020865972147959, -0.57214485958695771,
+          -0.8243596907431453, -20.02143544592623),
+        c(-0.95840251866054371, -1.5293824218573084,
+          0.39478265015780389, -0.68053479606507972),
+        c(-0.95765544577635375, -1.1569654821142137,
+          0.74196013945453476, -0.96263347376754937))))
+  for (m in MODES) {
+    got <- bl(r, c(-0.5, -0.1), m)$power[["1"]]
+    for (ch in c("A", "B")) {
+      expect_lt(max(abs(got[ch, , at] - reference[[m]][[ch]])), 1e-9)
     }
   }
 })

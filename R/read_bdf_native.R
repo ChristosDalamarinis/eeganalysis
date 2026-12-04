@@ -141,10 +141,10 @@ unpack_int24_native <- function(raw_vec) {
 digital_to_physical <- function(digital, digital_min, digital_max, 
                                 physical_min, physical_max) {
   
-  # Force symmetric range 16/02/2026
-  digital_max_adjusted <- -digital_min
-  
-  gain <- (physical_max - physical_min) / (digital_max_adjusted - digital_min)
+  # The four numbers are used exactly as the file gives them. Neither range has
+  # to be the same on both sides of zero, so a stored 0 need not be 0 uV. Do not
+  # replace digital_max with -digital_min.
+  gain <- (physical_max - physical_min) / (digital_max - digital_min)
   offset <- physical_min - gain * digital_min
   
   gain * digital + offset

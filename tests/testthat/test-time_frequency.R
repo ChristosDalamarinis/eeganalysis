@@ -10,7 +10,8 @@
 # of time called the baseline. plot() draws a result as a picture.
 #
 # A second method, multitaper, is being added. Its wavelets are made by
-# .multitaper_wavelets().
+# .multitaper_wavelets(), and eeg_tfr(method = "multitaper") uses them, for
+# continuous data so far.
 #
 # Functions tested:
 #   1. .morlet_wavelets()
@@ -70,8 +71,14 @@
 #  40. zero_mean
 #  41. The number of cycles
 #  42. Reference numbers
+# Test suites for eeg_tfr() with method = "multitaper", continuous data:
+#  43. Input checks
+#  44. The result
+#  45. Bad stretches and missing values
+#  46. What is printed
+#  47. Reference numbers
 #
-# The reference numbers in suites 6, 10, 16, 21, 25, 31, 36 and 42 (and the
+# The reference numbers in suites 6, 10, 16, 21, 25, 31, 36, 42 and 47 (and the
 # lengths in suite 2) were measured with the reference implementation in Python,
 # so no test needs Python.
 #
@@ -2634,4 +2641,264 @@ test_that("reference: two frequencies with their own numbers of cycles", {
       -0.03589021102069504, 0.12683568223652844),
     c(0.007447009887486704, -0.036239698130370285, 0.017822291056530545,
       0.10182147069313319, 0.0010717196365784434))
+})
+
+# ============================================================================
+# 43. Multitaper on continuous data: input checks
+# ============================================================================
+
+# eeg_tfr() with the multitaper method, without its printout.
+mtfr <- function(...) eeg_tfr(..., method = "multitaper", verbose = FALSE)
+
+test_that("only 'morlet' and 'multitaper' are methods", {
+  expect_error(tfr(make_tfr_eeg(), freqs = 10, method = "welch"),
+               "should be one of")
+})
+
+test_that("time_bandwidth is refused with the Morlet method", {
+  expect_error(tfr(make_tfr_eeg(), freqs = 10, time_bandwidth = 2),
+               "only used with method")
+})
+
+test_that("settings that multitaper cannot use are refused", {
+  eeg <- make_tfr_eeg()
+  expect_error(mtfr(eeg, freqs = 10, time_bandwidth = 1), "'time_bandwidth'")
+  expect_error(mtfr(eeg, freqs = 90, n_cycles = 1), "too short at 90 Hz")
+  expect_error(mtfr(eeg, freqs = c(10, 101)), "half the sampling rate")
+  # 7 cycles of 1 Hz are 7 s, the recording is 3 s
+  expect_error(mtfr(eeg, freqs = 1), "longer than the signal")
+})
+
+test_that("multitaper does not take epochs or averaged data yet", {
+  expect_error(mtfr(make_tfr_epochs(), freqs = 10), "continuous data")
+  expect_error(mtfr(make_tfr_evoked(), freqs = 10), "continuous data")
+})
+
+# ============================================================================
+# 44. Multitaper on continuous data: the result
+# ============================================================================
+
+test_that("a multitaper result says how it was made", {
+  r <- mtfr(make_tfr_eeg(), freqs = c(23, 5, 7))
+  expect_s3_class(r, "eeg_tfr")
+  expect_identical(dim(r$power), c(2L, 3L, 600L))
+  expect_identical(rownames(r$power), c("A", "B"))
+  expect_identical(r$frequencies, c(23, 5, 7))
+  expect_identical(r$times, t600)
+  expect_identical(r$method, "multitaper")
+  expect_identical(r$time_bandwidth, 2)                     # the default
+  expect_identical(r$n_tapers, 3L)
+  expect_identical(r$power, mtfr(make_tfr_eeg(), freqs = c(23, 5, 7),
+                                 time_bandwidth = 2)$power)
+  morlet_result <- tfr(make_tfr_eeg(), freqs = 10)
+  expect_null(morlet_result$time_bandwidth)
+  expect_null(morlet_result$n_tapers)
+})
+
+test_that("the multitaper power adds up the tapers, each by its ratio", {
+  freqs <- c(5, 7, 23)
+  made  <- multitaper(200, freqs, n_cycles = 5, time_bandwidth = 3)
+  want  <- 0
+  for (m in 1:5) {
+    one  <- Mod(convolve(sig2, made$wavelets[[m]]))^2
+    want <- want + sweep(one, 2, made$ratios[m, ], "*")
+  }
+  want <- 2 * sweep(want, 2, colSums(made$ratios), "/")
+  r <- mtfr(make_tfr_eeg(), freqs = freqs, n_cycles = 5, time_bandwidth = 3)
+  expect_lt(max(abs(unname(r$power) - unname(want))), 1e-9)
+})
+
+test_that("on noise, multitaper power is about twice the Morlet power", {
+  set.seed(1)
+  noise <- new_eeg(matrix(rnorm(20000), 1), "Cz", 200)
+  morlet_mean <- mean(tfr(noise, freqs = 20)$power)
+  for (nw in c(1.5, 2, 4)) {
+    times_more <- mean(mtfr(noise, freqs = 20, time_bandwidth = nw)$power) /
+      morlet_mean
+    expect_gt(times_more, 1.8)
+    expect_lt(times_more, 2.2)
+  }
+})
+
+test_that("the multitaper power says WHEN: 10 Hz first, then 20 Hz", {
+  t2  <- (0:511) / 256
+  eeg <- new_eeg(matrix(c(sin(2 * pi * 10 * t2), sin(2 * pi * 20 * t2)), 1),
+                 "Cz", 256)
+  r <- mtfr(eeg, freqs = c(10, 20))
+  expect_gt(r$power["Cz", 1, 257], 100 * r$power["Cz", 2, 257])    # at 1 s
+  expect_gt(r$power["Cz", 2, 769], 100 * r$power["Cz", 1, 769])    # at 3 s
+})
+
+test_that("multitaper works with decim, any channels and cycles per frequency", {
+  eeg  <- make_tfr_eeg()
+  full <- mtfr(eeg, freqs = c(5, 23))
+  r    <- mtfr(eeg, freqs = c(5, 23), decim = 7)
+  kept <- seq(1, 600, by = 7)
+  expect_identical(r$times, t600[kept])
+  expect_identical(r$power, full$power[, , kept])
+  expect_identical(mtfr(eeg, freqs = 10, channels = "all")$channels,
+                   c("A", "B", "EOG1"))
+  both <- mtfr(eeg, freqs = c(10, 20), n_cycles = c(3, 9))
+  a <- mtfr(eeg, freqs = 10, n_cycles = 3)
+  b <- mtfr(eeg, freqs = 20, n_cycles = 9)
+  expect_lt(max(abs(both$power[, 1, ] - a$power[, 1, ])), 1e-9)
+  expect_lt(max(abs(both$power[, 2, ] - b$power[, 1, ])), 1e-9)
+})
+
+test_that("a multitaper result can be baseline corrected and drawn", {
+  r <- mtfr(make_tfr_eeg(), freqs = c(5, 7, 23))
+  b <- eeg_tfr_baseline(r, c(0.5, 1), "ratio", verbose = FALSE)
+  inside <- r$times >= 0.5 - 1e-8 & r$times <= 1 + 1e-8
+  expect_equal(unname(rowMeans(b$power["A", , inside])), c(1, 1, 1),
+               tolerance = 1e-12)
+  pdf(NULL)
+  on.exit(dev.off())
+  drawn <- plot(b, channels = "A")
+  expect_identical(dim(drawn$values), c(3L, 600L))
+})
+
+# ============================================================================
+# 45. Multitaper on continuous data: bad stretches and missing values
+# ============================================================================
+
+# Which time points use one of the samples first..last: found by sliding a window
+# of ones, as long as the wavelet, along a signal that is 1 at those samples.
+uses_bad <- function(freq, first, last, decim = 1) {
+  size <- length(multitaper(200, freq)$wavelets[[1]][[1]])
+  bad  <- as.numeric(seq_len(600) %in% first:last)
+  Mod(convolve(bad, list(rep(1, size)), decim)[1, 1, ]) > 0.5
+}
+
+test_that("a multitaper value is missing exactly when its window is touched", {
+  eeg   <- make_tfr_eeg()
+  clean <- mtfr(eeg, freqs = c(5, 23))
+  r     <- mtfr(mark(eeg, 301, 320), freqs = c(5, 23))
+  # one window of even and one of odd length
+  expect_identical(lengths(multitaper(200, c(5, 23))$wavelets[[1]]),
+                   c(280L, 61L))
+  for (k in 1:2) {
+    miss <- uses_bad(c(5, 23)[k], 301, 320)
+    for (ch in c("A", "B")) {
+      expect_identical(is.na(r$power[ch, k, ]), miss)
+      # every other value is what it was without the stretch
+      expect_lt(max(abs(r$power[ch, k, !miss] - clean$power[ch, k, !miss])),
+                1e-9)
+    }
+  }
+})
+
+test_that("an even window reaches one sample further back than ahead", {
+  r <- mtfr(mark(make_tfr_eeg(), 301, 301), freqs = 5)
+  # a window of 280 samples uses 140 samples before a time point and 139 after
+  expect_identical(range(which(is.na(r$power["A", 1, ]))), c(162L, 441L))
+})
+
+test_that("multitaper bad stretches at the ends and with decim", {
+  eeg <- make_tfr_eeg()
+  for (stretch in list(c(1, 5), c(596, 600))) {
+    r <- mtfr(mark(eeg, stretch[1], stretch[2]), freqs = c(5, 23))
+    expect_identical(is.na(r$power["A", 1, ]),
+                     uses_bad(5, stretch[1], stretch[2]))
+    expect_identical(is.na(r$power["A", 2, ]),
+                     uses_bad(23, stretch[1], stretch[2]))
+  }
+  r <- mtfr(mark(eeg, 301, 320), freqs = c(5, 23), decim = 7)
+  expect_identical(is.na(r$power["B", 1, ]), uses_bad(5, 301, 320, decim = 7))
+  expect_identical(is.na(r$power["B", 2, ]), uses_bad(23, 301, 320, decim = 7))
+})
+
+test_that("what is inside a bad stretch reaches no multitaper value", {
+  eeg <- make_tfr_eeg()
+  eeg$data[1:2, 301:320] <- 500                          # something large
+  unmarked <- mtfr(eeg, freqs = c(5, 23))
+  r    <- mtfr(mark(eeg, 301, 320), freqs = c(5, 23))
+  kept <- !is.na(r$power)
+  expect_lt(max(abs(r$power[kept] - unmarked$power[kept]) /
+                  unmarked$power[kept]), 1e-8)
+  for (junk in list(NA_real_, Inf)) {
+    x <- mark(eeg, 301, 320)
+    x$data[1:2, 301:320] <- junk
+    got <- expect_silent(mtfr(x, freqs = c(5, 23)))
+    expect_identical(is.na(got$power), is.na(r$power))
+  }
+})
+
+test_that("multitaper warns about channels and frequencies with nothing left", {
+  eeg <- make_tfr_eeg()
+  eeg$data["B", 100] <- NA
+  expect_warning(r <- mtfr(eeg, freqs = 23), "NaN/Inf.*B")
+  expect_true(all(is.na(r$power["B", , ])))
+  expect_false(anyNA(r$power["A", , ]))
+  expect_warning(r <- mtfr(mark(make_tfr_eeg(), 100, 500), freqs = c(5, 23)),
+                 "No value is left for 5 Hz")
+  expect_true(all(is.na(r$power[, 1, ])))
+})
+
+# ============================================================================
+# 46. Multitaper: what is printed
+# ============================================================================
+
+test_that("the summary and print() name the method and the tapers", {
+  eeg <- make_tfr_eeg()
+  # kept in r, so that only the summary is printed and not the result as well
+  out <- capture.output(r <- eeg_tfr(eeg, freqs = c(5, 23), channels = "all",
+                                     method = "multitaper"))
+  expect_true(any(grepl("Time-frequency, multitaper", out)))
+  expect_true(any(grepl("Longest wavelet: +280 samples", out)))
+  expect_true(any(grepl("Tapers: +3 \\(time_bandwidth 2\\)", out)))
+  shown <- capture.output(print(r))
+  expect_true(any(grepl("Method: +MULTITAPER", shown)))
+  expect_true(any(grepl("Tapers: +3 \\(time_bandwidth 2\\)", shown)))
+  # nothing about tapers for the Morlet method
+  out <- capture.output(r <- eeg_tfr(eeg, freqs = 10, channels = "all"))
+  expect_false(any(grepl("Tapers", out)))
+  expect_false(any(grepl("Tapers", capture.output(print(r)))))
+})
+
+# ============================================================================
+# 47. Multitaper: reference numbers
+# ============================================================================
+# The recording "sig2" again. Disturbing the arithmetic inside the taper
+# function by relative amounts of 1e-16 to 1e-14 moved these powers by at most
+# 5e-9 (the largest are above 2000), so the tolerance is 1e-7.
+
+test_that("reference: multitaper power with the default settings", {
+  r  <- mtfr(make_tfr_eeg(), freqs = c(5, 7, 23))
+  at <- c(1, 40, 301, 600)
+  want <- list(
+    A = rbind(
+      c(20.384642455175243, 14.083958257823657, 6.142105801199665,
+        19.114714020988263),
+      c(266.9291563189956, 358.7482529555489, 572.0588776731367,
+        270.25700580209127),
+      c(8.478875118740367, 17.294815851136537, 17.546825432431124,
+        10.093946588463732)),
+    B = rbind(
+      c(1035.4168616845245, 1289.1554335836277, 2209.7414181056206,
+        1042.0245373780224),
+      c(238.96546827981672, 268.7886240119532, 151.7570188062268,
+        358.09895552130774),
+      c(4.684130581907224, 0.11641486463038273, 0.10229076713428982,
+        18.71147467877164)))
+  for (ch in c("A", "B")) {
+    expect_lt(max(abs(r$power[ch, , at] - want[[ch]])), 1e-7)
+  }
+})
+
+test_that("reference: multitaper with its own cycles, 5 tapers and decim", {
+  r <- mtfr(make_tfr_eeg(), freqs = c(23, 5), n_cycles = c(9, 3),
+            time_bandwidth = 3, decim = 7)
+  expect_identical(dim(r$power), c(2L, 2L, 86L))
+  expect_identical(r$n_tapers, 5L)
+  at <- c(1, 10, 86)
+  want <- list(
+    A = rbind(
+      c(6.790211630298781, 14.927554525976015, 9.16667740145335),
+      c(101.61720802985926, 215.97883851478915, 110.83857706203224)),
+    B = rbind(
+      c(5.0445016617795115, 0.25739967275195996, 14.74953300272144),
+      c(268.28817996539675, 594.4833380842449, 607.4806980702768)))
+  for (ch in c("A", "B")) {
+    expect_lt(max(abs(r$power[ch, , at] - want[[ch]])), 1e-7)
+  }
 })

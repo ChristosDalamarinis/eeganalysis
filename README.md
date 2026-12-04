@@ -48,7 +48,7 @@ Version 0.0.0.9000 — under active development. Currently reads BioSemi `.bdf` 
 | EOG regression (fast alternative to ICA for eye artifacts; continuous and epoched data) | `fit_eog_regression()`, `apply_eog_regression()`, `subtract_evoked()` | ✅ |
 | Epoching & visualization | `epoch_eeg()`, `plot_epochs()` | ✅ |
 | Spectral analysis (amplitude, power and phase by FFT; power per Hz by Welch's method or by multitaper; power in the delta, theta, alpha, beta and gamma bands or in bands of your own; continuous, epoched and evoked data; brain channels by default, with `channels` and `exclude` to choose others; "bad" stretches left out of the Welch and multitaper estimates) | `eeg_fft()`, `eeg_psd_welch()`, `eeg_multitaper()`, `eeg_band_power()` | ✅ |
-| Time-frequency analysis (power of each channel at each frequency and each moment, by Morlet wavelets; continuous data, where values that depend on a "bad" stretch are set to `NA`, and epochs, with the average power and the inter-trial coherence of each condition; averaged data not yet) | `eeg_tfr()` | ⚠️ in development |
+| Time-frequency analysis (power of each channel at each frequency and each moment, by Morlet wavelets; continuous data, where values that depend on a "bad" stretch are set to `NA`, epochs, with the average power and the inter-trial coherence of each condition, and averaged data, with the power of each condition's average) | `eeg_tfr()` | ⚠️ in development |
 | Hilbert transform (amplitude envelope or phase of each channel; continuous and epoched data) | `apply_hilbert()` | ✅ |
 | Topography & montage | `plot_topography()`, `create_montage()`, `read_custom_montage()` | ✅ |
 | Current source density (reference-free surface Laplacian; continuous and epoched data) | `compute_csd()` | ✅ |
@@ -134,6 +134,7 @@ plot(tfr$times, tfr$power[1, tfr$frequencies == 10, ], type = "l")   # 10 Hz pow
 
 long_epochs <- epoch_eeg(eeg_data, events = c(1, 2), tmin = -1.5, tmax = 2.5)   # long enough for the 4 Hz wavelet
 tfr_epochs  <- eeg_tfr(long_epochs, freqs = 4:30, decim = 4)                    # power and inter-trial coherence, one array per condition
+tfr_evoked  <- eeg_tfr(average_epochs(long_epochs), freqs = 4:30, decim = 4)    # power of each average: only what is locked to the event
 ```
 
 ## Contributing
@@ -295,7 +296,7 @@ eeganalysis
 │   │   ├── eeg_band_power()                 ← Power in delta, theta, alpha, beta, gamma or your own bands: total or average, absolute or relative
 │   │   └── print.eeg_spectrum()             ← Display spectrum object nicely
 │   │
-│   ├── time_frequency.R                     ← Time-frequency analysis: when each frequency appears (continuous and epoched data)
+│   ├── time_frequency.R                     ← Time-frequency analysis: when each frequency appears (continuous, epoched and averaged data)
 │   │   ├── eeg_tfr()                        ← Power at each frequency and moment, by Morlet wavelets; for epochs also inter-trial coherence
 │   │   └── print.eeg_tfr()                  ← Display time-frequency object nicely
 │   │

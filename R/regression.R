@@ -406,9 +406,14 @@ print.eeg_eog_regression <- function(x, ...) {
 #' @keywords internal
 .reapply_baseline <- function(data, idx, times, baseline, baseline_method) {
 
-  bl_min <- which.min(abs(times - baseline[1]))
-  bl_max <- which.min(abs(times - baseline[2]))
-  bl_idx <- bl_min:bl_max
+  # the same samples epoch_eeg() averages: both ends included, with 1e-8 s of
+  # room for computer rounding
+  bl_idx <- which(times >= baseline[1] - 1e-8 & times <= baseline[2] + 1e-8)
+  if (length(bl_idx) == 0L) {
+    stop("ERROR: no time point of the epochs lies between ", baseline[1],
+         " and ", baseline[2], " s, their baseline. Use reapply_baseline = FALSE.",
+         call. = FALSE)
+  }
 
   fun <- if (identical(baseline_method, "median")) median else mean
   p <- length(idx)

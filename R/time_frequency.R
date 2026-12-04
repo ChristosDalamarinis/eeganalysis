@@ -15,6 +15,10 @@
 # epochs, .tfr_epochs() averages over the trials. Averaged data goes through it
 # too, with each condition counting as a single trial.
 #
+# A second method, multitaper, is being added. It looks at every moment through
+# several differently shaped windows ("tapers") and averages what they give. Its
+# wavelets are made by .multitaper_wavelets(). eeg_tfr() does not use them yet.
+#
 # The result can then be given to eeg_tfr_baseline(), which compares the power
 # with the power in a stretch of time called the baseline. It works on one array
 # at a time through .tfr_rescale().
@@ -26,6 +30,32 @@
 # Date: Dec - 2026
 # Status: In development
 # ============================================================================
+
+# The checks on the settings that both wavelet makers take (plain comments, no
+# help page). It stops with a message at the first setting that cannot be used.
+.check_wavelet_args <- function(sfreq, freqs, n_cycles, zero_mean) {
+  if (!is.numeric(sfreq) || length(sfreq) != 1L || !is.finite(sfreq) ||
+      sfreq <= 0) {
+    stop("'sfreq' must be one number greater than 0.", call. = FALSE)
+  }
+  if (!is.numeric(freqs) || length(freqs) == 0L || !all(is.finite(freqs)) ||
+      any(freqs <= 0)) {
+    stop("All frequencies in 'freqs' must be numbers greater than 0.",
+         call. = FALSE)
+  }
+  if (!is.numeric(n_cycles) || length(n_cycles) == 0L ||
+      !all(is.finite(n_cycles)) || any(n_cycles <= 0)) {
+    stop("'n_cycles' must be greater than 0.", call. = FALSE)
+  }
+  if (length(n_cycles) != 1L && length(n_cycles) != length(freqs)) {
+    stop("'n_cycles' must be one number, or one number for each frequency.",
+         call. = FALSE)
+  }
+  if (!is.logical(zero_mean) || length(zero_mean) != 1L || is.na(zero_mean)) {
+    stop("'zero_mean' must be TRUE or FALSE.", call. = FALSE)
+  }
+  invisible(NULL)
+}
 
 #' Make Morlet Wavelets
 #'
@@ -57,27 +87,7 @@
 #'
 #' @keywords internal
 .morlet_wavelets <- function(sfreq, freqs, n_cycles = 7, zero_mean = TRUE) {
-  # ---- input checks ----
-  if (!is.numeric(sfreq) || length(sfreq) != 1L || !is.finite(sfreq) ||
-      sfreq <= 0) {
-    stop("'sfreq' must be one number greater than 0.", call. = FALSE)
-  }
-  if (!is.numeric(freqs) || length(freqs) == 0L || !all(is.finite(freqs)) ||
-      any(freqs <= 0)) {
-    stop("All frequencies in 'freqs' must be numbers greater than 0.",
-         call. = FALSE)
-  }
-  if (!is.numeric(n_cycles) || length(n_cycles) == 0L ||
-      !all(is.finite(n_cycles)) || any(n_cycles <= 0)) {
-    stop("'n_cycles' must be greater than 0.", call. = FALSE)
-  }
-  if (length(n_cycles) != 1L && length(n_cycles) != length(freqs)) {
-    stop("'n_cycles' must be one number, or one number for each frequency.",
-         call. = FALSE)
-  }
-  if (!is.logical(zero_mean) || length(zero_mean) != 1L || is.na(zero_mean)) {
-    stop("'zero_mean' must be TRUE or FALSE.", call. = FALSE)
-  }
+  .check_wavelet_args(sfreq, freqs, n_cycles, zero_mean)
   n_cycles <- rep_len(n_cycles, length(freqs))
 
   lapply(seq_along(freqs), function(k) {
@@ -106,6 +116,105 @@
     # Scale: the squared sizes of the samples add up to 2.
     w / (sqrt(0.5) * sqrt(sum(Mod(w)^2)))
   })
+}
+
+#' Make Multitaper Wavelets
+#'
+#' Builds several complex wavelets for each frequency, all of the same length:
+#' a wave of that frequency multiplied by one of several Slepian windows
+#' ("tapers"). The tapers have different shapes, so each wavelet looks at the
+#' same stretch of signal in its own way.
+#'
+#' @param sfreq Numeric. The sampling rate of the signal, in Hz.
+#' @param freqs Numeric vector. The frequencies to make wavelets for, in Hz,
+#'   all greater than 0.
+#' @param n_cycles Numeric. How long the window is, counted in cycles of its own
+#'   frequency: one number for all frequencies, or one number for each. Default
+#'   7.
+#' @param time_bandwidth Numeric. The time-bandwidth product NW, 1.5 or more,
+#'   with the same meaning as in \code{\link{eeg_multitaper}}. Default 2, which
+#'   gives 3 tapers. A larger value gives more tapers and mixes a wider band of
+#'   frequencies.
+#' @param zero_mean Logical. If \code{TRUE} (default) the mean of each finished
+#'   wavelet is taken off it.
+#'
+#' @return A list with two parts:
+#'   \describe{
+#'     \item{wavelets}{A list with one element for each taper. Each element is a
+#'       list with one complex vector for each frequency, in the order of
+#'       \code{freqs}, which can be given to \code{\link{.convolve_wavelets}}.}
+#'     \item{ratios}{A matrix, tapers x frequencies: the concentration ratio of
+#'       each taper at each frequency, a number from 0 to 1 (see
+#'       \code{\link{.dpss_tapers}}).}
+#'   }
+#'
+#' @details
+#' There are \code{floor(2 * time_bandwidth - 1)} tapers, so at least 2.
+#'
+#' For a frequency \eqn{f} and \eqn{n} cycles the window is \eqn{n / f} seconds
+#' long, and the wavelet has no samples outside it. The number of samples is
+#' rounded up and can be even or odd. The wave is at the start of its cycle half
+#' a window after the first sample. A window needs more than
+#' \code{2 * time_bandwidth} samples.
+#'
+#' The frequencies that one window mixes lie in a band of about
+#' \eqn{2 \cdot NW \cdot f / n}{2 * NW * f / n} Hz, where \eqn{NW} is
+#' \code{time_bandwidth}: with the defaults about 5.7 Hz at 10 Hz.
+#'
+#' Each wavelet is scaled so that the squared sizes of its samples add up to 2.
+#'
+#' @keywords internal
+.multitaper_wavelets <- function(sfreq, freqs, n_cycles = 7,
+                                 time_bandwidth = 2, zero_mean = TRUE) {
+  # ---- input checks ----
+  .check_wavelet_args(sfreq, freqs, n_cycles, zero_mean)
+  # below 1.5 there would be a single taper
+  if (!is.numeric(time_bandwidth) || length(time_bandwidth) != 1L ||
+      !is.finite(time_bandwidth) || time_bandwidth < 1.5) {
+    stop("'time_bandwidth' must be one number, 1.5 or more.", call. = FALSE)
+  }
+  n_cycles <- rep_len(n_cycles, length(freqs))
+  n_tapers <- floor(2 * time_bandwidth - 1)
+
+  # The length of each window in samples. All are checked before any is made.
+  step  <- 1 / sfreq
+  n     <- ceiling((n_cycles / freqs) / step)
+  short <- n <= 2 * time_bandwidth
+  if (any(short)) {
+    stop("The window is too short at ",
+         paste(freqs[short], collapse = ", "), " Hz: it needs more than ",
+         "2 * time_bandwidth = ", 2 * time_bandwidth, " samples. Use lower ",
+         "frequencies, more cycles or a smaller 'time_bandwidth'.",
+         call. = FALSE)
+  }
+
+  # ---- one frequency at a time: its tapers, then one wavelet for each ----
+  per_freq <- lapply(seq_along(freqs), function(k) {
+    f     <- freqs[k]
+    t_win <- n_cycles[k] / f                    # length of the window, seconds
+    t     <- (seq_len(n[k]) - 1) * step
+
+    # The wave starts its cycle at the middle of the window.
+    oscillation <- exp(2i * pi * f * (t - t_win / 2))
+    # the tapers (one per row) and how well each keeps to its band
+    dpss <- .dpss_tapers(n[k], time_bandwidth, n_tapers, ratios = TRUE)
+
+    wavelets <- lapply(seq_len(n_tapers), function(m) {
+      w <- oscillation * dpss$tapers[m, ]
+      if (zero_mean) w <- w - mean(w)
+      # Scale: the squared sizes of the samples add up to 2.
+      w / (sqrt(0.5) * sqrt(sum(Mod(w)^2)))
+    })
+    list(wavelets = wavelets, ratios = dpss$ratios)
+  })
+
+  # ---- sorted by taper: wavelets[[taper]][[frequency]] ----
+  list(
+    wavelets = lapply(seq_len(n_tapers), function(m) {
+      lapply(per_freq, function(one) one$wavelets[[m]])
+    }),
+    ratios = vapply(per_freq, function(one) one$ratios, numeric(n_tapers))
+  )
 }
 
 #' Slide Wavelets Along a Signal

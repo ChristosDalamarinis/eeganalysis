@@ -19,6 +19,9 @@
 # with the power in a stretch of time called the baseline. It works on one array
 # at a time through .tfr_rescale().
 #
+# plot() draws a result as a picture, time against frequency, with the help of
+# .tfr_edges() and .tfr_colour_bar().
+#
 # Author: Christos Dalamarinis
 # Date: Dec - 2026
 # Status: In development
@@ -396,6 +399,9 @@
 #'   tfr <- eeg_tfr(eeg, freqs = 4:30)
 #'   dim(tfr$power)                  # channels x frequencies x time points
 #'
+#'   # The picture of one channel: time against frequency
+#'   plot(tfr, channels = "Cz")
+#'
 #'   # The 10 Hz power of Cz over time
 #'   plot(tfr$times, tfr$power["Cz", tfr$frequencies == 10, ], type = "l")
 #'
@@ -418,8 +424,9 @@
 #'   plot(tfr$times, tfr$power[["1"]]["Cz", tfr$frequencies == 10, ], type = "l")
 #' }
 #'
-#' @seealso \code{\link{eeg_tfr_baseline}}, \code{\link{eeg_psd_welch}},
-#'   \code{\link{eeg_multitaper}}, \code{\link{average_epochs}}
+#' @seealso \code{\link{eeg_tfr_baseline}}, \code{\link{plot.eeg_tfr}},
+#'   \code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
+#'   \code{\link{average_epochs}}
 #' @export
 eeg_tfr <- function(input_obj,
                     freqs,
@@ -809,6 +816,9 @@ eeg_tfr <- function(input_obj,
 #'   plot(tfr_bl$times, tfr_bl$power[["1"]]["Cz", tfr_bl$frequencies == 10, ],
 #'        type = "l")
 #'
+#'   # The picture: one panel for each condition
+#'   plot(tfr_bl, channels = "Cz")
+#'
 #'   # In decibels
 #'   db <- 10 * tfr_bl$power[["1"]]
 #'
@@ -816,7 +826,7 @@ eeg_tfr <- function(input_obj,
 #'   tfr_pc <- eeg_tfr_baseline(tfr, baseline = c(NA, -0.3), mode = "percent")
 #' }
 #'
-#' @seealso \code{\link{eeg_tfr}}
+#' @seealso \code{\link{eeg_tfr}}, \code{\link{plot.eeg_tfr}}
 #' @export
 eeg_tfr_baseline <- function(tfr,
                              baseline,
@@ -919,6 +929,312 @@ eeg_tfr_baseline <- function(tfr,
     cat(strrep("=", 60), "\n\n")
   }
   out
+}
+
+# The edges of the cells of a picture whose centres are 'v' (plain comments, no
+# help page): halfway between neighbours, and as far beyond the first and last
+# centre. 'half' is only used when there is one centre. On a logarithmic axis the
+# same is done with the logarithms.
+.tfr_edges <- function(v, half, log_scale = FALSE) {
+  if (log_scale) return(exp(.tfr_edges(log(v), half)))
+  n <- length(v)
+  if (n == 1L) return(v + c(-half, half))
+  middle <- (v[-1L] + v[-n]) / 2
+  c(2 * v[1L] - middle[1L], middle, 2 * v[n] - middle[n - 1L])
+}
+
+# The colour bar, drawn in the right margin beside the picture that was just
+# made, so that it does not disturb how the page is divided into panels.
+# Positions across and up are given as parts of the picture (0 to 1).
+.tfr_colour_bar <- function(col, zlim, label) {
+  across <- function(v) grconvertX(v, "npc", "user")
+  up     <- function(v) grconvertY(v, "npc", "user")
+  steps  <- seq(0, 1, length.out = length(col) + 1L)
+  rect(across(1.03), up(steps[-length(steps)]), across(1.07), up(steps[-1L]),
+       col = col, border = NA, xpd = NA)
+  rect(across(1.03), up(0), across(1.07), up(1), xpd = NA)
+
+  ticks <- pretty(zlim, 5)
+  ticks <- ticks[ticks >= zlim[1L] & ticks <= zlim[2L]]
+  at    <- up((ticks - zlim[1L]) / (zlim[2L] - zlim[1L]))
+  text(across(1.08), at, labels = format(ticks), adj = 0, cex = 0.75, xpd = NA)
+  text(across(1.03), up(1.04), labels = label, adj = c(0, 0), cex = 0.75,
+       xpd = NA)
+}
+
+#' Plot a Time-Frequency Result
+#'
+#' Draws the result of \code{\link{eeg_tfr}} or \code{\link{eeg_tfr_baseline}}
+#' as a picture: time from left to right, frequency from bottom to top, and the
+#' value as a colour.
+#'
+#' @param x An object of class 'eeg_tfr'.
+#' @param channels Character or numeric. Which channels to show: names or numbers
+#'   in \code{x$channels}. Several are averaged into one picture. Default
+#'   \code{NULL}: the average of all of them.
+#' @param condition Character. Only for epochs and averaged data: which
+#'   conditions to show. Default \code{NULL}: all of them, one panel each.
+#' @param what Character. \code{"power"} (default) or \code{"itc"}, the
+#'   inter-trial coherence of epochs.
+#' @param tmin,tmax Numeric or NULL. The first and last time to show, in seconds.
+#'   Default: everything.
+#' @param fmin,fmax Numeric or NULL. The lowest and highest frequency to show, in
+#'   Hz. Default: everything.
+#' @param zlim Numeric vector \code{c(low, high)} or NULL. The values at the two
+#'   ends of the colours. See Details for the default.
+#' @param col Character vector of colours or NULL, from low to high.
+#' @param main Character or NULL. A title in place of the one that is made from
+#'   the channels and the condition.
+#' @param ... Passed on to \code{\link[graphics]{plot.default}}, which draws the
+#'   axes, for example \code{xlab} or \code{cex.main}.
+#'
+#' @return Invisibly, a list with what was drawn: \code{times}, \code{frequencies}
+#'   (from low to high), \code{values} (a matrix, frequencies x times, or a list
+#'   of them with one for each condition), \code{zlim} and \code{channels}.
+#'
+#' @details
+#' \strong{Colours.} Power that was not baseline corrected, and the inter-trial
+#' coherence, go from white at 0 to dark red at the largest value. Power that was
+#' corrected with \code{\link{eeg_tfr_baseline}} goes from blue through white to
+#' red, with white at "as in the baseline" (0, or 1 for \code{mode = "ratio"})
+#' and the same distance to both ends. All panels of one plot share the colours,
+#' so that conditions can be compared. A value beyond \code{zlim} gets the colour
+#' of that end. Missing values are grey.
+#'
+#' \strong{The part that is shown} also sets the colours: the largest value is
+#' looked for only between \code{tmin} and \code{tmax} and between \code{fmin}
+#' and \code{fmax}. Values near the two ends of the data are less reliable and can
+#' be very large (see \code{\link{eeg_tfr}}), so leaving them out often makes the
+#' rest much easier to see.
+#'
+#' \strong{Several channels} are averaged at every frequency and time point. A
+#' channel without any value in the part that is shown is left out of every
+#' panel, with a warning, so that all panels are the mean of the same channels.
+#' Where only some of the channels have no value, the mean is missing. If every
+#' channel lacks values in one panel or another, there is no common set to
+#' average, and the plot stops with an error.
+#'
+#' \strong{The frequency axis} is logarithmic when each frequency is the same
+#' number of times the one before it, and linear otherwise. Each value covers the
+#' space halfway to its neighbours. For epochs and averaged data a dashed line
+#' marks the event, at 0 s.
+#'
+#' @examples
+#' \dontrun{
+#'   epochs <- epoch_eeg(eeg, events = c(1, 2), tmin = -1.5, tmax = 2.5)
+#'   tfr <- eeg_tfr(epochs, freqs = 4:30)
+#'   tfr_bl <- eeg_tfr_baseline(tfr, c(-0.8, -0.3), mode = "logratio")
+#'
+#'   plot(tfr_bl, channels = "Cz")                      # a panel per condition
+#'   plot(tfr_bl, channels = c("C3", "C4"), condition = "1",
+#'        tmin = -0.5, tmax = 1.5, zlim = c(-0.5, 0.5))
+#'   plot(tfr, what = "itc")                            # mean of all channels
+#' }
+#'
+#' @seealso \code{\link{eeg_tfr}}, \code{\link{eeg_tfr_baseline}}
+#' @importFrom graphics box grconvertX grconvertY rect
+#' @importFrom grDevices n2mfrow
+#' @export
+plot.eeg_tfr <- function(x,
+                         channels  = NULL,
+                         condition = NULL,
+                         what      = c("power", "itc"),
+                         tmin      = NULL,
+                         tmax      = NULL,
+                         fmin      = NULL,
+                         fmax      = NULL,
+                         zlim      = NULL,
+                         col       = NULL,
+                         main      = NULL,
+                         ...) {
+  # ---- what is shown ----
+  what <- match.arg(what)
+  if (what == "itc" && is.null(x$itc)) {
+    stop("This result has no inter-trial coherence: only a result of epochs ",
+         "has one.", call. = FALSE)
+  }
+  by_condition <- is.list(x$power)
+  if (!by_condition) {
+    if (!is.null(condition)) {
+      stop("'condition' is for epochs and averaged data. Continuous data has ",
+           "no conditions.", call. = FALSE)
+    }
+    arrays <- list(x$power)
+  } else {
+    arrays <- x[[what]]
+    if (!is.null(condition)) {
+      unknown <- setdiff(as.character(condition), names(arrays))
+      if (length(unknown) > 0L || length(condition) == 0L) {
+        stop("No condition called: ", paste(unknown, collapse = ", "),
+             ". There are: ", paste(names(arrays), collapse = ", "), ".",
+             call. = FALSE)
+      }
+      arrays <- arrays[as.character(condition)]
+    }
+  }
+
+  # ---- channels ----
+  if (is.null(channels)) {
+    picked <- seq_along(x$channels)
+  } else if (is.character(channels)) {
+    picked <- match(channels, x$channels)
+  } else if (is.numeric(channels)) {
+    picked <- match(channels, seq_along(x$channels))
+  } else {
+    picked <- NA_integer_                    # neither names nor numbers
+  }
+  if (length(picked) == 0L || anyNA(picked)) {
+    stop("No channel called: ",
+         paste(channels[is.na(picked)], collapse = ", "), ". There are: ",
+         paste(x$channels, collapse = ", "), ".", call. = FALSE)
+  }
+  picked <- unique(picked)
+
+  # ---- the part of the times and frequencies ----
+  # TRUE for the values of 'v' from 'low' to 'high'; NULL means no limit
+  within <- function(v, low, high, names) {
+    for (limit in list(low, high)) {
+      if (!is.null(limit) &&
+          (!is.numeric(limit) || length(limit) != 1L || is.na(limit))) {
+        stop(names, " must each be one number, or NULL.", call. = FALSE)
+      }
+    }
+    inside <- rep(TRUE, length(v))
+    if (!is.null(low))  inside <- inside & v >= low - 1e-8
+    if (!is.null(high)) inside <- inside & v <= high + 1e-8
+    if (!any(inside)) {
+      stop("Nothing lies between ", names, ". The data go from ",
+           signif(min(v), 4), " to ", signif(max(v), 4), ".", call. = FALSE)
+    }
+    inside
+  }
+  keep_t <- which(within(x$times, tmin, tmax, "'tmin' and 'tmax'"))
+  keep_f <- which(within(x$frequencies, fmin, fmax, "'fmin' and 'fmax'"))
+  # from low to high, each frequency once
+  keep_f <- keep_f[order(x$frequencies[keep_f])]
+  keep_f <- keep_f[!duplicated(x$frequencies[keep_f])]
+  times  <- x$times[keep_t]
+  freqs  <- x$frequencies[keep_f]
+
+  # ---- one matrix, frequencies x times, for each panel ----
+  arrays <- lapply(arrays, function(a) a[picked, keep_f, keep_t, drop = FALSE])
+  # A channel without any value is left out. It is left out of every panel, so
+  # that all panels are the mean of the same channels. (A panel in which no
+  # channel has a value says nothing about any of them.)
+  empty <- lapply(arrays, function(a) rowSums(!is.na(a)) == 0)
+  left  <- Reduce(`|`, Filter(function(e) !all(e), empty),
+                  logical(length(picked)))
+  if (all(left)) {
+    stop("No channel has values in every condition that is shown. Draw one ",
+         "condition at a time with 'condition'.", call. = FALSE)
+  }
+  if (any(left)) {
+    warning("Left out of the mean because they have no value: ",
+            paste(x$channels[picked[left]], collapse = ", "), ".",
+            call. = FALSE)
+  }
+  used <- x$channels[picked[!left]]
+  values <- lapply(arrays, function(a) {
+    unname(colMeans(a[!left, , , drop = FALSE], dims = 1L))
+  })
+
+  # ---- colours ----
+  finite <- unlist(values, use.names = FALSE)
+  finite <- finite[is.finite(finite)]
+  if (length(finite) == 0L) {
+    stop("There is nothing to draw: no value in this part is a number.",
+         call. = FALSE)
+  }
+  mode <- if (what == "power") x$baseline_mode
+  # 'centre' is the value that is drawn white between blue and red
+  centre <- if (!is.null(mode)) {
+    if (mode == "ratio") 1 else 0
+  } else if (min(finite) < 0) {
+    0
+  }
+  if (is.null(zlim)) {
+    if (is.null(centre)) {
+      zlim <- c(0, max(finite))
+    } else {
+      zlim <- centre + c(-1, 1) * max(abs(finite - centre))
+    }
+    if (zlim[1L] == zlim[2L]) zlim <- zlim + c(-0.5, 0.5)    # all the same
+  } else if (!is.numeric(zlim) || length(zlim) != 2L ||
+             !all(is.finite(zlim)) || zlim[1L] >= zlim[2L]) {
+    stop("'zlim' must be two numbers, c(low, high).", call. = FALSE)
+  }
+  if (is.null(col)) {
+    # from white to red, or from blue through white to red
+    anchors <- if (is.null(centre)) {
+      c("#FFF5F0", "#FEE0D2", "#FCBBA1", "#FC9272", "#FB6A4A", "#EF3B2C",
+        "#CB181D", "#A50F15", "#67000D")
+    } else {
+      c("#053061", "#2166AC", "#4393C3", "#92C5DE", "#D1E5F0", "#F7F7F7",
+        "#FDDBC7", "#F4A582", "#D6604D", "#B2182B", "#67001F")
+    }
+    col <- colorRampPalette(anchors)(255L)   # an odd number: one in the middle
+  }
+  label <- if (what == "itc") {
+    "ITC"
+  } else if (is.null(mode)) {
+    "Power"
+  } else {
+    c(mean = "P - B", ratio = "P / B", logratio = "log10(P/B)",
+      percent = "(P - B)/B", zscore = "z-score",
+      zlogratio = "z of log")[[mode]]
+  }
+
+  # ---- the edges of the cells ----
+  ratio <- freqs[-1L] / freqs[-length(freqs)]
+  log_axis <- length(ratio) > 0L &&
+    all(abs(ratio - ratio[1L]) <= 1e-8 + 1e-5 * ratio[1L])
+  x_edges <- .tfr_edges(times, half = x$decim / x$sampling_rate / 2)
+  y_edges <- .tfr_edges(freqs, half = 0.5, log_scale = log_axis)
+  y_edges <- pmax(y_edges, 0)                  # no frequency below 0 Hz
+
+  # ---- drawing ----
+  # only what is changed here is put back afterwards
+  old_par <- par(mar = c(4.5, 4.5, 3, 6))
+  on.exit(par(old_par), add = TRUE)
+  if (length(values) > 1L) {
+    old_layout <- par(mfrow = n2mfrow(length(values)))
+    on.exit(par(old_layout), add = TRUE)
+  }
+  which_channels <- if (length(used) == 1L) used else
+    paste("Mean of", length(used), "channels")
+
+  for (j in seq_along(values)) {
+    title <- if (!is.null(main)) {
+      main
+    } else if (by_condition) {
+      paste0(which_channels, ", condition ", names(values)[j])
+    } else {
+      which_channels
+    }
+    frame <- list(x = NA_real_, y = NA_real_, type = "n",
+                  xlim = range(x_edges), ylim = range(y_edges),
+                  xaxs = "i", yaxs = "i", log = if (log_axis) "y" else "",
+                  xlab = "Time (s)", ylab = "Frequency (Hz)", main = title)
+    do.call(plot, utils::modifyList(frame, list(...)))
+
+    # grey underneath, which stays visible where a value is missing
+    rect(grconvertX(0, "npc", "user"), grconvertY(0, "npc", "user"),
+         grconvertX(1, "npc", "user"), grconvertY(1, "npc", "user"),
+         col = "grey75", border = NA)
+    # values beyond the limits get the colour of the end (image() would leave
+    # them empty)
+    shown <- pmin(pmax(values[[j]], zlim[1L]), zlim[2L])
+    dim(shown) <- dim(values[[j]])
+    image(x_edges, y_edges, t(shown), col = col, zlim = zlim, add = TRUE)
+    if (x$input_class != "eeg") abline(v = 0, lty = 2)
+    box()
+    .tfr_colour_bar(col, zlim, label)
+  }
+
+  invisible(list(times = times, frequencies = freqs,
+                 values = if (by_condition) values else values[[1L]],
+                 zlim = zlim,
+                 channels = used))
 }
 
 #' Print Method for eeg_tfr Objects

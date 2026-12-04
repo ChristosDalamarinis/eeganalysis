@@ -48,7 +48,7 @@ Version 0.0.0.9000 — under active development. Currently reads BioSemi `.bdf` 
 | EOG regression (fast alternative to ICA for eye artifacts; continuous and epoched data) | `fit_eog_regression()`, `apply_eog_regression()`, `subtract_evoked()` | ✅ |
 | Epoching & visualization | `epoch_eeg()`, `plot_epochs()` | ✅ |
 | Spectral analysis (amplitude, power and phase by FFT; power per Hz by Welch's method or by multitaper; power in the delta, theta, alpha, beta and gamma bands or in bands of your own; continuous, epoched and evoked data; brain channels by default, with `channels` and `exclude` to choose others; "bad" stretches left out of the Welch and multitaper estimates) | `eeg_fft()`, `eeg_psd_welch()`, `eeg_multitaper()`, `eeg_band_power()` | ✅ |
-| Time-frequency analysis (power of each channel at each frequency and each moment, by Morlet wavelets; continuous data, where values that depend on a "bad" stretch are set to `NA`, epochs, with the average power and the inter-trial coherence of each condition, and averaged data, with the power of each condition's average; baseline correction of the power, as a difference, ratio, percent change or z-score; a picture of time against frequency) | `eeg_tfr()`, `eeg_tfr_baseline()`, `plot()` | ⚠️ in development |
+| Time-frequency analysis (power of each channel at each frequency and each moment, by Morlet wavelets or by multitaper; continuous data, where values that depend on a "bad" stretch are set to `NA`, epochs, with the average power and the inter-trial coherence of each condition, and averaged data, with the power of each condition's average; baseline correction of the power, as a difference, ratio, percent change or z-score; a picture of time against frequency) | `eeg_tfr()`, `eeg_tfr_baseline()`, `plot()` | ⚠️ in development |
 | Hilbert transform (amplitude envelope or phase of each channel; continuous and epoched data) | `apply_hilbert()` | ✅ |
 | Topography & montage | `plot_topography()`, `create_montage()`, `read_custom_montage()` | ✅ |
 | Current source density (reference-free surface Laplacian; continuous and epoched data) | `compute_csd()` | ✅ |
@@ -137,6 +137,9 @@ tfr_epochs  <- eeg_tfr(long_epochs, freqs = 4:30, decim = 4)                    
 tfr_evoked  <- eeg_tfr(average_epochs(long_epochs), freqs = 4:30, decim = 4)    # power of each average: only what is locked to the event
 tfr_change  <- eeg_tfr_baseline(tfr_epochs, c(-0.8, -0.3), mode = "logratio")  # power compared with the time before the event
 plot(tfr_change, channels = 1)                                                  # picture of the first channel: time against frequency, one panel per condition
+
+# The multitaper method instead of Morlet wavelets (do not compare the numbers of the two)
+tfr_mt      <- eeg_tfr(long_epochs, freqs = 4:30, decim = 4, method = "multitaper")
 ```
 
 ## Contributing
@@ -299,7 +302,7 @@ eeganalysis
 │   │   └── print.eeg_spectrum()             ← Display spectrum object nicely
 │   │
 │   ├── time_frequency.R                     ← Time-frequency analysis: when each frequency appears (continuous, epoched and averaged data)
-│   │   ├── eeg_tfr()                        ← Power at each frequency and moment, by Morlet wavelets; for epochs also inter-trial coherence
+│   │   ├── eeg_tfr()                        ← Power at each frequency and moment, by Morlet wavelets or multitaper; for epochs also inter-trial coherence
 │   │   ├── eeg_tfr_baseline()               ← Power compared with a baseline: difference, ratio, percent change or z-score
 │   │   ├── plot.eeg_tfr()                   ← Picture of a result: time against frequency, the value as a colour
 │   │   └── print.eeg_tfr()                  ← Display time-frequency object nicely
@@ -315,7 +318,7 @@ eeganalysis
 │   │
 │   └── imports.R                            ← Centralized @importFrom declarations
 │
-├── man/                                     ← Auto-generated help files (218, one per exported/internal function)
+├── man/                                     ← Auto-generated help files (221, one per exported/internal function)
 │   ├── new_eeg.Rd
 │   ├── read_bdf_native.Rd
 │   ├── find_bad_channels.Rd

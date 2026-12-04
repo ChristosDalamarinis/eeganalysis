@@ -5,9 +5,9 @@
 # A spectrum says which frequencies are in a signal. A time-frequency analysis
 # also says WHEN: one number for every frequency at every moment.
 #
-# The method built here is the Morlet wavelet method. A wavelet is a short piece
-# of a wave of one frequency that fades in and out. It is slid along the signal,
-# and where the signal matches it the result is large.
+# The usual method is the Morlet wavelet method. A wavelet is a short piece of a
+# wave of one frequency that fades in and out. It is slid along the signal, and
+# where the signal matches it the result is large.
 #
 # The user calls eeg_tfr(). It takes continuous data, epochs and averaged data.
 # It rests on two internal helpers: .morlet_wavelets(), which makes the
@@ -18,8 +18,7 @@
 # A second method, multitaper, looks at every moment through several differently
 # shaped windows ("tapers") and puts what they give together. Its wavelets are
 # made by .multitaper_wavelets(), and .tfr_wavelets() hands eeg_tfr() those of
-# either method in one form. So far eeg_tfr() uses multitaper for continuous
-# data only.
+# either method in one form. Both methods take all three kinds of data.
 #
 # The result can then be given to eeg_tfr_baseline(), which compares the power
 # with the power in a stretch of time called the baseline. It works on one array
@@ -329,20 +328,27 @@
 # What eeg_tfr() does with epochs (plain comments, no help page).
 #
 # 'data' is channels x time points x trials, and 'conditions' a named list that
-# holds the trial numbers of each condition. Every trial is analysed on its own,
-# and only then are the results averaged:
+# holds the trial numbers of each condition. 'made' holds the wavelets and the
+# weights of the tapers, as .tfr_wavelets() gives them. Every trial is analysed
+# on its own, and only then are the results averaged:
 #   power  the mean of the squared sizes.
 #   itc    inter-trial coherence. Each value is divided by its own size, so that
 #          only its angle (the phase) is left; these are averaged, and the size
 #          of that average is taken. 1 means the same phase in every trial.
 #
+# Multitaper gives every trial one value for each taper. For the power the
+# tapers are added up with their weights, as for continuous data. The ITC is
+# worked out for each taper on its own and the tapers are then averaged, each
+# counting the same; phases of different tapers are never averaged with each
+# other. Morlet is the case of one taper with a weight of 1.
+#
 # Averaged data is given here too: each condition is then one "trial", so
 # 'power' is the power of that average. Its 'itc' would be 1 everywhere, which
 # says nothing, and eeg_tfr() throws it away.
-.tfr_epochs <- function(data, chan_names, conditions, wavelets, decim) {
+.tfr_epochs <- function(data, chan_names, conditions, made, decim) {
   n_tp  <- dim(data)[2L]
   empty <- array(NA_real_,
-                 dim = c(length(chan_names), length(wavelets),
+                 dim = c(length(chan_names), ncol(made$weights),
                          length(seq(1L, n_tp, by = decim))),
                  dimnames = list(chan_names, NULL, NULL))
   power <- itc <- stats::setNames(rep(list(empty), length(conditions)),
@@ -361,16 +367,24 @@
         next
       }
       power_sum <- 0
-      phase_sum <- 0
-      for (group in groups) {
-        signals   <- t(matrix(data[i, , group], nrow = n_tp))  # trials x time
-        coefs     <- .convolve_wavelets(signals, wavelets, decim)
-        size      <- Mod(coefs)
-        power_sum <- power_sum + colSums(size^2)        # summed over trials
-        phase_sum <- phase_sum + colSums(coefs / size)
+      itc_sum   <- 0
+      for (m in seq_along(made$tapers)) {
+        squared_sum <- 0
+        phase_sum   <- 0
+        for (group in groups) {
+          # trials x time
+          signals     <- t(matrix(data[i, , group], nrow = n_tp))
+          coefs       <-.convolve_wavelets(signals, made$tapers[[m]], decim)
+          size        <- Mod(coefs)
+          squared_sum <- squared_sum + colSums(size^2)     # summed over trials
+          phase_sum   <- phase_sum + colSums(coefs / size)
+        }
+        # one weight for each frequency (a column of 'squared_sum' is a time)
+        power_sum <- power_sum + made$weights[m, ] * squared_sum
+        itc_sum   <- itc_sum + Mod(phase_sum) / length(trials)
       }
       power[[j]][i, , ] <- power_sum / length(trials)
-      itc[[j]][i, , ]   <- Mod(phase_sum) / length(trials)
+      itc[[j]][i, , ]   <- itc_sum / length(made$tapers)
     }
   }
 
@@ -418,7 +432,7 @@
 #'   channels in \code{input_obj$bads}. Default: nothing is left out (a channel
 #'   marked bad is still analysed).
 #' @param method Character. \code{"morlet"} (default) or \code{"multitaper"}.
-#'   Multitaper takes continuous data only, so far. See Details.
+#'   Both take all three kinds of data. See Details.
 #' @param time_bandwidth Numeric or NULL. Only for \code{method =
 #'   "multitaper"}: the time-bandwidth product NW, 1.5 or more, with the same
 #'   meaning as in \code{\link{eeg_multitaper}}. \code{NULL} (default) means 2,
@@ -466,8 +480,14 @@
 #' \code{time_bandwidth} and \eqn{n} the number of cycles. The window is
 #' \eqn{n / f} seconds long, shorter than the Morlet wavelet of the same number
 #' of cycles. Because of the way the windows are cut, a value belongs to a
-#' moment half a sample to one sample before its time point. So far this method
-#' takes continuous data only.
+#' moment half a sample to one sample before its time point. For epochs the
+#' power of every trial is put together from the tapers in this way. The
+#' inter-trial coherence is worked out for each taper on its own, and the tapers
+#' are then averaged, each counting the same. This coherence is lower than that
+#' of Morlet, so do not compare the two: every second taper hardly sees a steady
+#' wave at the very frequency analysed, so its phase there is mostly noise. A
+#' 10 Hz wave with the same phase in every trial, with some noise, gave about
+#' 0.7 at 10 Hz with the default 3 tapers, where Morlet gave 1.
 #'
 #' \strong{Epochs.} The power is worked out for every trial on its own and then
 #' averaged over the trials of a condition. This keeps activity that starts at a
@@ -517,10 +537,11 @@
 #' under it, so
 #' those values are less reliable. They are not set to \code{NA}. Cut epochs
 #' longer than the time you care about, by at least half of the longest wavelet
-#' on each side (1.4 s at 4 Hz with 7 cycles). The data are not filtered and
-#' their mean is not taken off, so data with a large offset or slow drift should
-#' be high-pass filtered first (\code{\link{eeg_bandpass}}): otherwise the
-#' values at the ends can be far too large.
+#' on each side (at 4 Hz with 7 cycles, 1.4 s for Morlet and 0.9 s for
+#' multitaper). The data are not filtered and their mean is not taken off, so
+#' data with a large offset or slow drift should be high-pass filtered first
+#' (\code{\link{eeg_bandpass}}): otherwise the values at the ends can be far too
+#' large.
 #'
 #' \strong{Bad stretches.} For continuous data with
 #' \code{reject_by_annotation = TRUE} a value is \code{NA} when its wavelet
@@ -562,7 +583,7 @@
 #'   # A smaller result: every 4th time point
 #'   tfr <- eeg_tfr(eeg, freqs = 4:30, decim = 4)
 #'
-#'   # Multitaper (continuous data): 3 tapers, or 7 with a wider band
+#'   # Multitaper: 3 tapers, or 7 with a wider band
 #'   tfr <- eeg_tfr(eeg, freqs = 4:30, method = "multitaper")
 #'   tfr <- eeg_tfr(eeg, freqs = 4:30, method = "multitaper",
 #'                  time_bandwidth = 4)
@@ -576,6 +597,9 @@
 #'   tfr$conditions                            # "1" "2"
 #'   dim(tfr$power[["1"]])                     # channels x frequencies x times
 #'   plot(tfr$times, tfr$itc[["1"]]["Cz", tfr$frequencies == 10, ], type = "l")
+#'
+#'   # The same epochs with multitaper
+#'   tfr_mt <- eeg_tfr(epochs, freqs = 4:30, method = "multitaper")
 #'
 #'   # Averaged data: the power of what is locked to the event
 #'   evoked <- average_epochs(epochs)
@@ -637,14 +661,7 @@ eeg_tfr <- function(input_obj,
     stop("'time_bandwidth' is only used with method = \"multitaper\".",
          call. = FALSE)
   }
-  if (method == "multitaper") {
-    if (input_class != "eeg") {
-      stop("method = \"multitaper\" takes continuous data (class 'eeg') only ",
-           "so far. Use method = \"morlet\" for epochs and averaged data.",
-           call. = FALSE)
-    }
-    if (is.null(time_bandwidth)) time_bandwidth <- 2
-  }
+  if (method == "multitaper" && is.null(time_bandwidth)) time_bandwidth <- 2
 
   # The wavelets of each frequency (this also checks 'freqs', 'n_cycles' and
   # 'time_bandwidth')
@@ -722,7 +739,9 @@ eeg_tfr <- function(input_obj,
       trials_text <- if (is.null(n_in_cond)) "" else
         paste0(" (", if (!is_epochs) "average of ", n_in_cond, " trials)")
       cat("\n", strrep("=", 60), "\n", sep = "")
-      cat("Time-frequency, Morlet wavelets  [", input_class, "]\n", sep = "")
+      cat("Time-frequency, ",
+          if (method == "morlet") "Morlet wavelets" else "multitaper",
+          "  [", input_class, "]\n", sep = "")
       cat(strrep("=", 60), "\n")
       cat("  Channels:          ", n_ch, "\n")
       cat("  Conditions:        ",
@@ -733,7 +752,13 @@ eeg_tfr <- function(input_obj,
           "Hz\n")
       cat("  Longest wavelet:   ", longest, "samples (", round(longest / sr, 2),
           "s)\n")
-      cat("  Less reliable:      up to", round((longest - 1) / 2 / sr, 2),
+      if (method == "multitaper") {
+        cat("  Tapers:            ", length(made$tapers),
+            paste0("(time_bandwidth ", time_bandwidth, ")"), "\n")
+      }
+      # half a wavelet; with an even number of samples, the larger half
+      cat("  Less reliable:      up to",
+          round(ceiling((longest - 1) / 2) / sr, 2),
           "s at each end", if (is_epochs) "of an epoch", "\n")
       cat("  Result:            ",
           if (is_epochs) "power and ITC," else "power,",
@@ -746,7 +771,7 @@ eeg_tfr <- function(input_obj,
       cat(strrep("=", 60), "\n\n")
     }
 
-    res <- .tfr_epochs(data_mat, chan_names, conditions, wavelets, decim)
+    res <- .tfr_epochs(data_mat, chan_names, conditions, made, decim)
 
     out <- structure(
       list(
@@ -757,7 +782,7 @@ eeg_tfr <- function(input_obj,
         n_cycles      = rep_len(n_cycles, n_f),
         sampling_rate = sr,
         decim         = decim,
-        method        = "morlet",
+        method        = method,
         input_class   = input_class,
         itc           = res$itc,
         conditions    = names(conditions),
@@ -767,6 +792,10 @@ eeg_tfr <- function(input_obj,
     )
     # an average is a single signal: there is nothing to compare phases between
     if (!is_epochs) out$itc <- NULL
+    if (method == "multitaper") {
+      out$time_bandwidth <- time_bandwidth
+      out$n_tapers       <- length(made$tapers)
+    }
     return(out)
   }
 

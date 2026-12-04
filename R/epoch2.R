@@ -374,10 +374,15 @@ inspect_triggers <- function(eeg_obj,                             # EEG object w
 #'   any eligible channel (same \code{channel_types}/\code{bads} restriction as
 #'   \code{reject_threshold}, see above) falls below this value are rejected
 #'   as flat/dead. Set to NULL to disable (default: NULL)
-#' @param reject_tmin Numeric. Start of the rejection window in seconds. Only this portion
-#'   of the epoch is used when checking rejection and flat thresholds. Set to NULL to use tmin (default: NULL)
-#' @param reject_tmax Numeric. End of the rejection window in seconds. Only this portion
-#'   of the epoch is used when checking rejection and flat thresholds. Set to NULL to use tmax (default: NULL)
+#' @param reject_tmin Numeric. Start of the rejection window in seconds. Only the
+#'   samples inside the window, from \code{reject_tmin} to \code{reject_tmax} with
+#'   both ends included, are used when checking the rejection and flat
+#'   thresholds. NULL (default), or a value equal to \code{tmin}, starts at the
+#'   first sample of the epoch.
+#' @param reject_tmax Numeric. End of the rejection window in seconds. NULL
+#'   (default), or a value equal to \code{tmax}, ends at the last sample of the
+#'   epoch. The last sample inside the window is checked; when
+#'   \code{reject_tmax} is set, MNE-Python leaves that sample unchecked.
 #' @param detrend Numeric or NULL. Detrending applied to each epoch per channel before baseline
 #'   correction. NULL = off (default), 0 = mean removal, 1 = linear detrending.
 #'   Only the rows of type \code{"eeg"} in \code{eeg_obj$channel_types} are detrended
@@ -581,10 +586,19 @@ epoch_eeg <- function(eeg_obj,                                           # Loade
   }
 
   # ========== CALCULATE REJECTION WINDOW INDICES ==========
-  reject_idx_min <- if (!is.null(reject_tmin)) which.min(abs(epoch_times - reject_tmin)) else 1L
-  reject_idx_max <- if (!is.null(reject_tmax)) which.min(abs(epoch_times - reject_tmax)) else length(epoch_times)
-  rejection_indices <- reject_idx_min:reject_idx_max
-  
+  # every sample from reject_tmin to reject_tmax, both ends included, as for the
+  # baseline above. NULL, or a value equal to tmin (tmax), reaches to the first
+  # (last) sample: because of the rounding to whole samples that sample's time
+  # can lie just outside tmin (tmax).
+  reject_from <- if (is.null(reject_tmin) || abs(reject_tmin - tmin) <= 1e-8) -Inf else reject_tmin
+  reject_to   <- if (is.null(reject_tmax) || abs(reject_tmax - tmax) <= 1e-8)  Inf else reject_tmax
+  rejection_indices <- which(epoch_times >= reject_from - 1e-8 &
+                             epoch_times <= reject_to + 1e-8)
+  if (length(rejection_indices) == 0L) {
+    stop("No time point lies in the rejection window (reject_tmin to ",
+         "reject_tmax). Make it longer.", call. = FALSE)
+  }
+
   # ========== PRE-FILTER ANNOTATIONS FOR REJECTION ==========
   # TRUE: only a row whose description starts with "bad" (any letter case)
   # rejects - the same rule fit_ica() uses (.annotation_bad_mask()) and

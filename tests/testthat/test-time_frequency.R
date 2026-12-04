@@ -9,9 +9,9 @@
 # signal. eeg_tfr_baseline() then compares the power with the power in a stretch
 # of time called the baseline. plot() draws a result as a picture.
 #
-# A second method, multitaper, is being added. Its wavelets are made by
-# .multitaper_wavelets(), and eeg_tfr(method = "multitaper") uses them, for
-# continuous data so far.
+# A second method is multitaper. Its wavelets are made by
+# .multitaper_wavelets(), and eeg_tfr(method = "multitaper") uses them, on all
+# three kinds of data.
 #
 # Functions tested:
 #   1. .morlet_wavelets()
@@ -77,10 +77,16 @@
 #  45. Bad stretches and missing values
 #  46. What is printed
 #  47. Reference numbers
+# Test suites for eeg_tfr() with method = "multitaper", epochs and averages:
+#  48. The result
+#  49. Power and inter-trial coherence of epochs
+#  50. Averaged data
+#  51. Missing values, printing, baseline correction and plot()
+#  52. Reference numbers
 #
-# The reference numbers in suites 6, 10, 16, 21, 25, 31, 36, 42 and 47 (and the
-# lengths in suite 2) were measured with the reference implementation in Python,
-# so no test needs Python.
+# The reference numbers in suites 6, 10, 16, 21, 25, 31, 36, 42, 47 and 52 (and
+# the lengths in suite 2) were measured with the reference implementation in
+# Python, so no test needs Python.
 #
 # Author: Christos Dalamarinis
 # Date: Dec 2026
@@ -2669,11 +2675,6 @@ test_that("settings that multitaper cannot use are refused", {
   expect_error(mtfr(eeg, freqs = 1), "longer than the signal")
 })
 
-test_that("multitaper does not take epochs or averaged data yet", {
-  expect_error(mtfr(make_tfr_epochs(), freqs = 10), "continuous data")
-  expect_error(mtfr(make_tfr_evoked(), freqs = 10), "continuous data")
-})
-
 # ============================================================================
 # 44. Multitaper on continuous data: the result
 # ============================================================================
@@ -2900,5 +2901,415 @@ test_that("reference: multitaper with its own cycles, 5 tapers and decim", {
       c(268.28817996539675, 594.4833380842449, 607.4806980702768)))
   for (ch in c("A", "B")) {
     expect_lt(max(abs(r$power[ch, , at] - want[[ch]])), 1e-7)
+  }
+})
+
+# ============================================================================
+# 48. Multitaper on epochs and averaged data: the result
+# ============================================================================
+
+test_that("multitaper epochs give power and ITC for each condition", {
+  r <- mtfr(make_tfr_epochs(), freqs = c(23, 5, 7))
+  expect_s3_class(r, "eeg_tfr")
+  expect_identical(names(r$power), c("2", "1"))
+  expect_identical(names(r$itc), c("2", "1"))
+  expect_identical(dim(r$power[["2"]]), c(2L, 3L, 600L))
+  expect_identical(dim(r$itc[["1"]]), c(2L, 3L, 600L))
+  expect_identical(rownames(r$itc[["1"]]), c("A", "B"))
+  expect_identical(r$frequencies, c(23, 5, 7))
+  expect_identical(r$conditions, c("2", "1"))
+  expect_identical(r$n_trials, c(3L, 2L))
+  expect_identical(r$input_class, "eeg_epochs")
+  expect_identical(r$method, "multitaper")
+  expect_identical(r$time_bandwidth, 2)                     # the default
+  expect_identical(r$n_tapers, 3L)
+  expect_true(all(r$itc[["2"]] >= 0 & r$itc[["2"]] <= 1 + 1e-12))
+  morlet_result <- tfr(make_tfr_epochs(), freqs = 10)
+  expect_identical(morlet_result$method, "morlet")
+  expect_null(morlet_result$time_bandwidth)
+  expect_null(morlet_result$n_tapers)
+})
+
+test_that("multitaper averages give power for each condition and no ITC", {
+  evoked <- make_tfr_evoked()
+  r <- mtfr(evoked, freqs = c(5, 23))
+  expect_identical(names(r$power), c("2", "1"))
+  expect_null(r$itc)
+  expect_identical(dim(r$power[["1"]]), c(2L, 2L, 600L))
+  expect_equal(unname(r$n_trials), c(3, 2))
+  expect_identical(r$input_class, "eeg_evoked")
+  expect_identical(r$method, "multitaper")
+  expect_identical(r$time_bandwidth, 2)
+  expect_identical(r$n_tapers, 3L)
+  morlet_result <- tfr(evoked, freqs = 10)
+  expect_identical(morlet_result$method, "morlet")
+  expect_null(morlet_result$n_tapers)
+})
+
+# ============================================================================
+# 49. Multitaper on epochs: power and inter-trial coherence
+# ============================================================================
+# What epochs must give is worked out here another way: each trial is analysed
+# on its own, as if it were a continuous recording.
+
+test_that("the multitaper power of epochs is the mean over the single trials", {
+  data  <- make_trials()
+  freqs <- c(5, 7, 23)
+  r     <- mtfr(as_epochs(data), freqs = freqs)
+  alone <- lapply(1:5, function(k) {
+    mtfr(new_eeg(data[1:2, , k], c("A", "B"), 200), freqs = freqs)$power
+  })
+  # the trials 1, 3 and 5 are of the type 2, the trials 2 and 4 of the type 1
+  expect_lt(max(abs(r$power[["2"]] - Reduce(`+`, alone[c(1, 3, 5)]) / 3)),
+            1e-9)
+  expect_lt(max(abs(r$power[["1"]] - Reduce(`+`, alone[c(2, 4)]) / 2)), 1e-9)
+})
+
+test_that("the multitaper ITC is worked out for each taper, then averaged", {
+  data  <- make_trials()
+  freqs <- c(5, 7, 23)
+  r     <- mtfr(as_epochs(data), freqs = freqs)
+  made  <- multitaper(200, freqs)
+  for (ch in 1:2) {
+    by_taper <- lapply(1:3, function(m) {
+      phases <- 0
+      for (k in c(1, 3, 5)) {                     # the trials of the type 2
+        coefs  <- convolve(data[ch, , k], made$wavelets[[m]])[1, , ]
+        phases <- phases + coefs / Mod(coefs)
+      }
+      Mod(phases) / 3
+    })
+    want <- Reduce(`+`, by_taper) / 3
+    expect_lt(max(abs(r$itc[["2"]][ch, , ] - want)), 1e-9)
+  }
+})
+
+test_that("equal trials give their own multitaper power and an ITC of 1", {
+  one  <- make_trials(1)
+  same <- as_epochs(array(rep(one, 4), c(3, 600, 4)), types = rep(1L, 4))
+  r    <- mtfr(same, freqs = c(5, 23))
+  alone <- mtfr(new_eeg(one[1:2, , 1], c("A", "B"), 200), freqs = c(5, 23))
+  expect_lt(max(abs(r$power[["1"]] - alone$power)), 1e-9)
+  expect_lt(max(abs(r$itc[["1"]] - 1)), 1e-9)
+})
+
+test_that("by = \"all\" puts all trials together with multitaper", {
+  ep <- make_tfr_epochs()
+  r  <- mtfr(ep, freqs = c(5, 23))
+  a  <- mtfr(ep, freqs = c(5, 23), by = "all")
+  expect_identical(a$conditions, "all")
+  expect_identical(a$n_trials, 5L)
+  expect_lt(max(abs(a$power[["all"]] -
+                      (3 * r$power[["2"]] + 2 * r$power[["1"]]) / 5)), 1e-9)
+})
+
+test_that("more than 50 trials are all counted, with every taper", {
+  data <- make_trials(120)
+  r    <- mtfr(as_epochs(data, types = rep(1L, 120)), freqs = c(7, 23),
+               channels = "A")
+  # the 120 trials of channel A as 120 channels of one recording
+  trials <- t(data[1, , ])
+  alone  <- mtfr(new_eeg(trials, paste0("T", 1:120), 200), freqs = c(7, 23))
+  expect_lt(max(abs(r$power[["1"]]["A", , ] - colMeans(alone$power))), 1e-9)
+  made <- multitaper(200, c(7, 23))
+  itc  <- 0
+  for (m in 1:3) {
+    coefs <- convolve(trials, made$wavelets[[m]])
+    itc   <- itc + Mod(colSums(coefs / Mod(coefs))) / 120
+  }
+  expect_lt(max(abs(r$itc[["1"]]["A", , ] - itc / 3)), 1e-9)
+})
+
+test_that("the multitaper settings reach epochs and averages", {
+  data <- make_trials()
+  all3 <- c("A", "B", "EOG1")
+  run  <- function(obj) {
+    mtfr(obj, freqs = c(23, 5), n_cycles = c(9, 3), time_bandwidth = 3,
+         decim = 7, channels = "all")
+  }
+  r <- run(as_epochs(data))
+  expect_identical(r$channels, all3)
+  expect_identical(r$time_bandwidth, 3)
+  expect_identical(r$n_tapers, 5L)
+  expect_identical(r$times, (t600 - 1)[seq(1, 600, by = 7)])
+  alone <- lapply(c(2, 4), function(k) {
+    run(new_eeg(data[, , k], all3, 200))$power
+  })
+  expect_lt(max(abs(r$power[["1"]] - (alone[[1]] + alone[[2]]) / 2)), 1e-9)
+  evoked <- make_tfr_evoked()
+  r <- run(evoked)
+  expect_identical(r$n_tapers, 5L)
+  expect_lt(max(abs(r$power[["1"]] -
+                      run(new_eeg(evoked$evoked[["1"]], all3, 200))$power)),
+            1e-9)
+})
+
+# ============================================================================
+# 50. Multitaper on averaged data
+# ============================================================================
+
+test_that("the power of an average is the multitaper power of that signal", {
+  evoked <- make_tfr_evoked()
+  r <- mtfr(evoked, freqs = c(5, 7, 23))
+  for (cond in c("2", "1")) {
+    alone <- mtfr(new_eeg(evoked$evoked[[cond]][1:2, ], c("A", "B"), 200),
+                  freqs = c(5, 7, 23))
+    expect_lt(max(abs(r$power[[cond]] - alone$power)), 1e-9)
+  }
+})
+
+# ============================================================================
+# 51. Multitaper on epochs and averages: missing values, printing and the rest
+# ============================================================================
+
+test_that("a missing value empties its channel in its multitaper condition", {
+  data <- make_trials()
+  data[2, 100, 3] <- NA                     # channel B, a trial of the type 2
+  expect_warning(r <- mtfr(as_epochs(data), freqs = c(5, 23)),
+                 "B in condition 2")
+  expect_true(all(is.na(r$power[["2"]]["B", , ])))
+  expect_true(all(is.na(r$itc[["2"]]["B", , ])))
+  expect_false(anyNA(r$power[["2"]]["A", , ]))
+  expect_false(anyNA(r$power[["1"]]))
+  expect_false(anyNA(r$itc[["1"]]))
+  evoked <- make_tfr_evoked()
+  evoked$evoked[["1"]][1, 50] <- Inf
+  expect_warning(r <- mtfr(evoked, freqs = 10), "A in condition 1")
+  expect_true(all(is.na(r$power[["1"]]["A", , ])))
+  expect_false(anyNA(r$power[["2"]]))
+})
+
+test_that("it is the multitaper window that must fit into an epoch", {
+  ep <- make_tfr_epochs()
+  # 7 cycles of 2 Hz are 3.5 s, an epoch is 3 s
+  expect_error(mtfr(ep, freqs = 2), "longer than an epoch")
+  expect_error(mtfr(make_tfr_evoked(), freqs = 2), "longer than the averaged")
+  # at 2.5 Hz the window (2.8 s) fits, the Morlet wavelet (4.5 s) does not
+  expect_error(tfr(ep, freqs = 2.5), "longer than an epoch")
+  expect_identical(dim(mtfr(ep, freqs = 2.5)$power[["1"]]), c(2L, 1L, 600L))
+})
+
+test_that("multitaper epochs can be baseline corrected and drawn", {
+  r <- mtfr(make_tfr_epochs(), freqs = c(5, 7, 23))
+  b <- eeg_tfr_baseline(r, c(-0.5, -0.1), "ratio", verbose = FALSE)
+  inside <- r$times >= -0.5 - 1e-8 & r$times <= -0.1 + 1e-8
+  for (cond in c("2", "1")) {
+    expect_equal(unname(rowMeans(b$power[[cond]]["A", , inside])), c(1, 1, 1),
+                 tolerance = 1e-12)
+  }
+  expect_identical(b$itc, r$itc)
+  pdf(NULL)
+  on.exit(dev.off())
+  expect_identical(names(plot(b, channels = "A")$values), c("2", "1"))
+  drawn <- plot(r, what = "itc", channels = "A")
+  expect_equal(drawn$values[["2"]], unname(r$itc[["2"]]["A", , ]),
+               tolerance = 1e-12)
+})
+
+test_that("the summaries of multitaper epochs and averages name the tapers", {
+  ep <- make_tfr_epochs()
+  out <- capture.output(r <- eeg_tfr(ep, freqs = c(5, 23), channels = "all",
+                                     method = "multitaper"))
+  expect_true(any(grepl("Time-frequency, multitaper  \\[eeg_epochs\\]", out)))
+  expect_true(any(grepl("Longest wavelet: +280 samples", out)))
+  expect_true(any(grepl("Tapers: +3 \\(time_bandwidth 2\\)", out)))
+  shown <- capture.output(print(r))
+  expect_true(any(grepl("Method: +MULTITAPER", shown)))
+  expect_true(any(grepl("Tapers: +3 \\(time_bandwidth 2\\)", shown)))
+  out <- capture.output(r <- eeg_tfr(make_tfr_evoked(), freqs = 10,
+                                     channels = "all", method = "multitaper",
+                                     time_bandwidth = 3))
+  expect_true(any(grepl("Time-frequency, multitaper  \\[eeg_evoked\\]", out)))
+  expect_true(any(grepl("Tapers: +5 \\(time_bandwidth 3\\)", out)))
+  # the Morlet method is named as before, without tapers
+  out <- capture.output(r <- eeg_tfr(ep, freqs = 10, channels = "all"))
+  expect_true(any(grepl("Morlet wavelets  \\[eeg_epochs\\]", out)))
+  expect_false(any(grepl("Tapers", out)))
+})
+
+test_that("'Less reliable' counts the longer half of an even window", {
+  set.seed(2)
+  ep <- as_epochs(array(rnorm(2 * 128 * 3), c(2, 128, 3)))
+  ep$sampling_rate <- 64
+  ep$times         <- (0:127) / 64 - 1
+  # 7 cycles of 8 Hz are 56 samples: 28 are used before a time point, 27 after
+  out <- capture.output(r <- eeg_tfr(ep, freqs = 8, method = "multitaper"))
+  expect_true(any(grepl("Longest wavelet: +56 samples", out)))
+  expect_true(any(grepl("Less reliable: +up to 0.44 s", out)))
+})
+
+# ============================================================================
+# 52. Multitaper on epochs and averaged data: reference numbers
+# ============================================================================
+# The five trials again, and their two averages. Disturbing the arithmetic
+# inside the taper function by relative amounts of 1e-16 to 1e-14, and the data
+# by as much, moved the powers by at most 5e-9 (the largest are above 2000) and
+# the inter-trial coherence by 5e-11, so the tolerance is 1e-7.
+
+test_that("reference: multitaper, epochs and averages, default settings", {
+  r  <- mtfr(make_tfr_epochs(), freqs = c(5, 7, 23))
+  a  <- mtfr(make_tfr_evoked(), freqs = c(5, 7, 23))
+  at <- c(1, 40, 301, 600)
+  power <- list(
+    "2" = list(
+      A = rbind(
+        c(17.706876886859913, 11.647306645504985, 7.486984481342578,
+          17.107343616811235),
+        c(266.0086108668501, 357.7750565624801, 570.4165436293799,
+          270.5740169495032),
+        c(8.376077902019246, 18.381472934203593, 19.445693050781358,
+          12.357759009352039)),
+      B = rbind(
+        c(1024.5204015758304, 1279.034547845839, 2243.8872207315353,
+          1154.6742327822774),
+        c(202.03190860695045, 239.86679122845246, 142.46790773591346,
+          308.5938304622031),
+        c(2.3142621656821905, 1.170275065022808, 1.0353902570356655,
+          14.247368977371055))),
+    "1" = list(
+      A = rbind(
+        c(16.283909490806238, 10.541717604151536, 7.818904803646726,
+          16.245040298875843),
+        c(266.7008211777602, 359.10397588871183, 570.1746875516872,
+          269.5011656100189),
+        c(10.690349500829653, 19.07362042211014, 18.987988080875088,
+          10.148888894163587)),
+      B = rbind(
+        c(1021.6450559946171, 1275.8682288199745, 2245.874859997511,
+          1163.4752271055168),
+        c(198.3768382404445, 237.08315633077265, 141.94360885103387,
+          316.887213009335),
+        c(2.127310314723462, 1.143612612291465, 1.062817388396131,
+          14.885436456679821))))
+  itc <- list(
+    "2" = list(
+      A = rbind(
+        c(0.0403901016200483, 0.05427877330444017, 0.14811459359828336,
+          0.05829240943520169),
+        c(0.060124931474175726, 0.05696948460538056, 0.08887913524421909,
+          0.06675381863682141),
+        c(0.4510537387814065, 0.42543301490270125, 0.4016675662905895,
+          0.41270860437655954)),
+      B = rbind(
+        c(0.885437240084638, 0.8893909862479642, 0.8826205225919285,
+          0.8736279753925983),
+        c(0.8740688813191753, 0.8842326611046979, 0.8831466338658996,
+          0.9240150605354452),
+        c(0.8056575570183995, 0.8986865537275156, 0.9062757102715547,
+          0.9873683702715246))),
+    "1" = list(
+      A = rbind(
+        c(0.5937179806960697, 0.6620593799467196, 0.4060422938238153,
+          0.5562290219275107),
+        c(0.5471687174358332, 0.5488100287679488, 0.5585441534795684,
+          0.530324829341552),
+        c(0.9004091426631384, 0.9460966921350381, 0.689745600204124,
+          0.925538919528505)),
+      B = rbind(
+        c(0.9560729823660618, 0.9581131962804493, 0.9572842181182931,
+          0.9495732503400278),
+        c(0.9514968302161128, 0.956037863886258, 0.9553487120372514,
+          0.9720773130866828),
+        c(0.8859192318844463, 0.9726059621629505, 0.9709463007012618,
+          0.9953902769791033))))
+  evoked <- list(
+    "2" = list(
+      A = rbind(
+        c(0.0878851672190518, 0.0720747299810112, 0.016781697269470767,
+          0.09451325844869655),
+        c(0.8400039984443871, 1.1340301690735004, 1.7809682260463486,
+          0.8578415480475422),
+        c(1.667599420907416, 3.5900716535492743, 3.5943936656875106,
+          1.7172702196798688)),
+      B = rbind(
+        c(795.3429507649073, 993.9655572477018, 1757.4025762108238,
+          927.1016131181303),
+        c(152.66251121526122, 183.4766234784962, 109.73079457663363,
+          262.8897939087563),
+        c(1.5576841191819502, 0.8963379793870965, 0.8271527632735649,
+          13.741225630302509))),
+    "1" = list(
+      A = rbind(
+        c(6.065742547001568, 4.074433216336192, 1.8763378098126557,
+          5.454849898626198),
+        c(77.67654403164856, 104.124145397685, 166.9533800227139,
+          79.10271545294356),
+        c(8.114381988183386, 16.887016185204352, 17.160288533706282,
+          9.238180513054264)),
+      B = rbind(
+        c(930.3394787389706, 1162.2967517605973, 2052.1625252170707,
+          1072.9091769495449),
+        c(178.64356357652085, 214.57136142348594, 128.91019861002528,
+          298.7512167112624),
+        c(1.8220494137634802, 1.0337037342368292, 0.9807927835875809,
+          14.687007560852567))))
+  for (cond in c("2", "1")) {
+    for (ch in c("A", "B")) {
+      expect_lt(max(abs(r$power[[cond]][ch, , at] - power[[cond]][[ch]])), 1e-7)
+      expect_lt(max(abs(r$itc[[cond]][ch, , at] - itc[[cond]][[ch]])), 1e-7)
+      expect_lt(max(abs(a$power[[cond]][ch, , at] - evoked[[cond]][[ch]])),
+                1e-7)
+    }
+  }
+})
+
+test_that("reference: the same with its own cycles, 5 tapers and decim", {
+  r  <- mtfr(make_tfr_epochs(), freqs = c(23, 5),
+            n_cycles = c(9, 3), time_bandwidth = 3, decim = 7)
+  a  <- mtfr(make_tfr_evoked(), freqs = c(23, 5),
+            n_cycles = c(9, 3), time_bandwidth = 3, decim = 7)
+  at <- c(1, 10, 86)
+  power <- list(
+    "2" = list(
+      A = rbind(
+        c(7.220281907723076, 14.875689457717009, 11.182720135179746),
+        c(101.239715801043, 211.17405149357782, 110.77530448012048)),
+      B = rbind(
+        c(2.536795776919733, 0.08893598592163252, 10.605041184588048),
+        c(269.0404301791739, 625.8137852424182, 727.011460522483))),
+    "1" = list(
+      A = rbind(
+        c(8.154180855512893, 15.283296569763447, 9.357487107603815),
+        c(101.56489393779795, 210.4492342293561, 108.18875691204661)),
+      B = rbind(
+        c(2.4808613284203966, 0.059414219311851986, 10.955597643064879),
+        c(267.5563561424549, 630.373779138053, 735.4915968329876))))
+  itc <- list(
+    "2" = list(
+      A = rbind(
+        c(0.4248410124234828, 0.31357888230009534, 0.39078026567918256),
+        c(0.07774001027591666, 0.09772365067219654, 0.06099506406075532)),
+      B = rbind(
+        c(0.8934776005898589, 0.6554376837653665, 0.9951744902197802),
+        c(0.8877646409469705, 0.9354945652635912, 0.9174049207003863))),
+    "1" = list(
+      A = rbind(
+        c(0.9035480018958925, 0.8771358927693861, 0.9004556920725395),
+        c(0.5373266200388336, 0.48942990759450017, 0.5467535259684928)),
+      B = rbind(
+        c(0.9768055448706978, 0.7440270758737373, 0.998330746757382),
+        c(0.9564685118778149, 0.9753134168017169, 0.960156483545551))))
+  evoked <- list(
+    "2" = list(
+      A = rbind(
+        c(1.2740766810305248, 2.8310412984294016, 1.508807491055732),
+        c(0.3288395555269424, 0.6305057106354091, 0.39805996952822414)),
+      B = rbind(
+        c(1.91391265012061, 0.033319724886340656, 10.191604229021792),
+        c(208.1661524849796, 498.20982115017404, 662.4391790005263))),
+    "1" = list(
+      A = rbind(
+        c(6.360455909532901, 13.726534138745654, 8.191972063681124),
+        c(29.678716707381195, 62.63603009560615, 32.98508735791491)),
+      B = rbind(
+        c(2.2315236643452288, 0.036623847758923966, 10.790662895851977),
+        c(243.28858467469846, 579.621552344719, 709.8291672491542))))
+  for (cond in c("2", "1")) {
+    for (ch in c("A", "B")) {
+      expect_lt(max(abs(r$power[[cond]][ch, , at] - power[[cond]][[ch]])), 1e-7)
+      expect_lt(max(abs(r$itc[[cond]][ch, , at] - itc[[cond]][[ch]])), 1e-7)
+      expect_lt(max(abs(a$power[[cond]][ch, , at] - evoked[[cond]][[ch]])),
+                1e-7)
+    }
   }
 })

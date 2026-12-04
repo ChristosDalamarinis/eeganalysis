@@ -95,6 +95,9 @@ start again from the result of \code{\link{eeg_tfr}}.
   plot(tfr_bl$times, tfr_bl$power[["1"]]["Cz", tfr_bl$frequencies == 10, ],
        type = "l")
 
+  # The picture: one panel for each condition
+  plot(tfr_bl, channels = "Cz")
+
   # In decibels
   db <- 10 * tfr_bl$power[["1"]]
 
@@ -104,5 +107,5 @@ start again from the result of \code{\link{eeg_tfr}}.
 
 }
 \seealso{
-\code{\link{eeg_tfr}}
+\code{\link{eeg_tfr}}, \code{\link{plot.eeg_tfr}}
 }

@@ -94,7 +94,10 @@ the result there.
 averaged over the trials of a condition. This keeps activity that starts at a
 different point of its cycle from trial to trial, which would cancel if the
 trials were averaged first. Only the averages are kept, not the single
-trials. No baseline correction is applied to the power.
+trials.
+
+\strong{Baseline.} \code{eeg_tfr} applies no baseline correction. Give its
+result to \code{\link{eeg_tfr_baseline}} for that.
 
 \strong{Inter-trial coherence (ITC).} For each channel, frequency and time
 point it says how alike the phase (the point in the cycle) is across the
@@ -193,6 +196,6 @@ so a large \code{decim} can miss fast changes.
 
 }
 \seealso{
-\code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
-\code{\link{average_epochs}}
+\code{\link{eeg_tfr_baseline}}, \code{\link{eeg_psd_welch}},
+\code{\link{eeg_multitaper}}, \code{\link{average_epochs}}
 }

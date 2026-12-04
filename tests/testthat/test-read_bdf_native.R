@@ -88,8 +88,25 @@ test_that("digital_to_physical converts correctly with standard parameters", {
                                 physical_min, physical_max)
   
   expect_equal(result[1], physical_min, tolerance = 1e-6)
-  expect_equal(result[2], 0, tolerance = 1e-6)
+  # The stored numbers go one step further below zero than above it, so a
+  # stored 0 is not in the middle of this range
+  expect_equal(result[2], 262144 / 16777215, tolerance = 1e-6)
   expect_equal(result[3], physical_max, tolerance = 1e-6)
+})
+
+test_that("digital_to_physical uses the digital maximum of the file", {
+  # The numbers in the header of a BioSemi file. The expected values are the
+  # ones the reference implementation reads from a file with these numbers.
+  result <- digital_to_physical(c(-8388608L, 0L, 8388607L),
+                                -8388608, 8388607, -262144, 262143)
+
+  expect_equal(result[1], -262144, tolerance = 1e-9)
+  expect_equal(result[2], -0.484375029, tolerance = 1e-6)
+  expect_equal(result[3], 262143, tolerance = 1e-9)
+
+  # A file whose stored numbers start at 0
+  expect_equal(digital_to_physical(c(0, 500, 1000), 0, 1000, 0, 100),
+               c(0, 50, 100))
 })
 
 test_that("digital_to_physical handles zero range", {

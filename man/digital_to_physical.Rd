@@ -19,12 +19,12 @@ digital_to_physical(
 
 \item{digital_max}{Digital maximum from header}
 
-\item{physical_min}{Physical minimum from header (microV)}
+\item{physical_min}{Physical minimum from header, in the channel's own unit}
 
-\item{physical_max}{Physical maximum from header (microV)}
+\item{physical_max}{Physical maximum from header, in the channel's own unit}
 }
 \value{
-Numeric vector of physical values
+Numeric vector of physical values, in the channel's own unit
 }
 \description{
 Convert Digital Values to Physical Units

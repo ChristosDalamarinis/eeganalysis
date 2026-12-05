@@ -421,11 +421,150 @@ test_that("functions return correct types", {
 test_that("extract_events_native data frame has correct column types", {
   status_signal <- c(0, 100, 100, 0)
   result <- extract_events_native(status_signal, 512)
-  
+
   if (nrow(result) > 0) {
     expect_type(result$onset, "integer")
     expect_type(result$onset_time, "double")
     expect_type(result$type, "integer")
     expect_type(result$description, "character")
   }
+})
+
+# ============================================================================
+# Units of the channels (made-up BDF files)
+# ============================================================================
+
+# Writes a small BDF file and gives back its path. 'stored' is a matrix of
+# stored numbers, channels x samples; a Status channel is added after it. A unit
+# can be text, or the bytes themselves.
+write_test_bdf <- function(units, pmin, pmax, stored, status = NULL, rate = 16) {
+  n_chan <- nrow(stored)
+  if (is.null(status)) status <- rep(0, ncol(stored))
+  stored <- rbind(stored, status)
+  ns <- n_chan + 1
+  n_records <- ncol(stored) / rate
+
+  field <- function(x, width) {
+    bytes <- if (is.raw(x)) x else charToRaw(x)
+    c(bytes, rep(charToRaw(" "), width - length(bytes)))
+  }
+  fields <- function(x, width) unlist(lapply(x, field, width = width))
+  int24 <- function(v) {
+    v <- as.integer(v) %% 16777216L
+    as.raw(rbind(v %% 256L, (v %/% 256L) %% 256L, v %/% 65536L))
+  }
+
+  header <- c(
+    as.raw(0xFF), charToRaw("BIOSEMI"), field("x", 80), field("x", 80),
+    field("01.01.26", 8), field("00.00.00", 8),
+    field(as.character(256 * (1 + ns)), 8), field("24BIT", 44),
+    field(as.character(n_records), 8), field("1", 8), field(as.character(ns), 4),
+    fields(c(paste0("C", seq_len(n_chan)), "Status"), 16),
+    fields(rep("x", ns), 80),
+    fields(c(as.list(units), "Boolean"), 8),
+    fields(c(pmin, "-8388608"), 8), fields(c(pmax, "8388607"), 8),
+    fields(rep("-8388608", ns), 8), fields(rep("8388607", ns), 8),
+    fields(rep("x", ns), 80), fields(rep(as.character(rate), ns), 8),
+    fields(rep("x", ns), 32)
+  )
+  body <- list()
+  for (record in seq_len(n_records)) {
+    cols <- (record - 1) * rate + seq_len(rate)
+    for (ch in seq_len(ns)) body[[length(body) + 1]] <- int24(stored[ch, cols])
+  }
+  path <- tempfile(fileext = ".bdf")
+  writeBin(c(header, unlist(body)), path)
+  path
+}
+
+some_stored <- c(-8388608, -12345, -1, 0, 1, 777, 4000000, 8388607,
+                 -500000, 23, -23, 90000, -90000, 5, 6, 7)
+in_uv <- function(v) digital_to_physical(v, -8388608, 8388607, -1000, 1000)
+
+test_that("voltages in uV, mV, V and nV are all read in microvolts", {
+  # the same real voltage in four units
+  path <- write_test_bdf(
+    units  = c("uV", "mV", "V", "nV"),
+    pmin   = c("-1000", "-1", "-0.001", "-1000000"),
+    pmax   = c("1000", "1", "0.001", "1000000"),
+    stored = rbind(some_stored, some_stored, some_stored, some_stored))
+  on.exit(unlink(path))
+  eeg <- read_bdf_native(path, verbose = FALSE)
+
+  # a channel in uV is not touched at all
+  expect_identical(unname(eeg$data[1, ]), in_uv(some_stored))
+  for (i in 2:4) {
+    expect_equal(unname(eeg$data[i, ]), in_uv(some_stored), tolerance = 1e-12)
+  }
+  expect_identical(eeg$metadata$recording_units,
+                   c(C1 = "uV", C2 = "mV", C3 = "V", C4 = "nV"))
+  expect_identical(eeg$metadata$data_units,
+                   c(C1 = "uV", C2 = "uV", C3 = "uV", C4 = "uV"))
+})
+
+test_that("the micro sign is read, however the file writes it", {
+  v <- charToRaw("V")
+  signs <- list(
+    c(as.raw(0xB5), v),                 # micro sign, one byte
+    c(as.raw(c(0xC2, 0xB5)), v),        # micro sign, two bytes
+    c(as.raw(c(0xCE, 0xBC)), v),        # Greek mu
+    c(as.raw(c(0x83, 0xCA)), v)         # the mu of Japanese software
+  )
+  path <- write_test_bdf(
+    units  = signs,
+    pmin   = rep("-1000", 4),
+    pmax   = rep("1000", 4),
+    stored = rbind(some_stored, some_stored, some_stored, some_stored))
+  on.exit(unlink(path))
+  eeg <- read_bdf_native(path, verbose = FALSE)
+
+  for (i in 1:4) expect_identical(unname(eeg$data[i, ]), in_uv(some_stored))
+  expect_identical(unname(eeg$metadata$data_units), rep("uV", 4))
+  expect_identical(eeg$metadata$recording_units[["C1"]], "\u00b5V")
+})
+
+test_that("a channel that is not a voltage is kept as stored and named", {
+  path <- write_test_bdf(
+    units  = c("uV", "degC", "", "mV"),
+    pmin   = c("-1000", "-40", "-5", "-1"),
+    pmax   = c("1000", "60", "5", "1"),
+    stored = rbind(some_stored, some_stored, some_stored, some_stored))
+  on.exit(unlink(path))
+  printed <- capture.output(eeg <- read_bdf_native(path))
+
+  expect_identical(unname(eeg$data[2, ]),
+                   digital_to_physical(some_stored, -8388608, 8388607, -40, 60))
+  expect_identical(unname(eeg$data[3, ]),
+                   digital_to_physical(some_stored, -8388608, 8388607, -5, 5))
+  expect_equal(unname(eeg$data[4, ]), in_uv(some_stored), tolerance = 1e-12)
+  expect_identical(eeg$metadata$data_units,
+                   c(C1 = "uV", C2 = "degC", C3 = "", C4 = "uV"))
+  expect_match(printed, "Units in the file: uV (1), degC (1), blank (1), mV (1)",
+               fixed = TRUE, all = FALSE)
+  expect_match(printed, "kept as the file stores them: C2 (degC), C3 (blank)",
+               fixed = TRUE, all = FALSE)
+  expect_silent(read_bdf_native(path, verbose = FALSE))
+})
+
+test_that("a file in uV gets no note, and its Status unit changes no event", {
+  trigger <- c(0, 0, 5, 5, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+  path <- write_test_bdf(
+    units  = c("uV", "uV"),
+    pmin   = c("-1000", "-1000"),
+    pmax   = c("1000", "1000"),
+    stored = rbind(some_stored, rev(some_stored)),
+    status = trigger)
+  on.exit(unlink(path))
+  printed <- capture.output(eeg <- read_bdf_native(path))
+
+  expect_false(any(grepl("NOTE: not in uV", printed, fixed = TRUE)))
+  expect_equal(eeg$events$onset, c(3, 7))
+  expect_equal(eeg$events$type, c(5, 9))
+  expect_identical(names(eeg$metadata$recording_units), c("C1", "C2"))
+})
+
+test_that(".bdf_microvolts_per_unit gives NA for what it does not know", {
+  expect_identical(
+    .bdf_microvolts_per_unit(c("uV", "mV", "V", "nV", "mv", "T", "")),
+    c(1, 1e3, 1e6, 1e-3, NA, NA, NA))
 })

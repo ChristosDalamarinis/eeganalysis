@@ -60,7 +60,8 @@ Both take all three kinds of data. See Details.}
 \item{time_bandwidth}{Numeric or NULL. Only for \code{method =
 "multitaper"}: the time-bandwidth product NW, 1.5 or more, with the same
 meaning as in \code{\link{eeg_multitaper}}. \code{NULL} (default) means 2,
-which gives 3 tapers. See Details.}
+which gives 3 tapers. MNE-Python's \code{time_bandwidth} is twice this
+number, so give half of it here: for its 4, give 2. See Details.}
 
 \item{verbose}{Logical. Print a summary. Default: TRUE.}
 }

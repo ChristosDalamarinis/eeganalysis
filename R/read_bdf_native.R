@@ -43,7 +43,7 @@ read_bdf_header_native <- function(file_path) {
   })
   
   physical_dim <- sapply(1:n_channels, function(i) {
-    trimws(rawToChar(readBin(con, "raw", n = 8)))
+    .read_bdf_unit(readBin(con, "raw", n = 8))
   })
   
   physical_min <- sapply(1:n_channels, function(i) {
@@ -129,14 +129,36 @@ unpack_int24_native <- function(raw_vec) {
   vals
 }
 
+# The unit of one channel, from the 8 bytes of its header field. Most files
+# write plain letters ("uV", "mV"). Some write the micro sign as one single
+# byte, which R cannot work with until it is converted from Latin-1.
+.read_bdf_unit <- function(bytes) {
+  unit <- rawToChar(bytes[bytes != as.raw(0)])
+  if (validUTF8(unit)) {
+    Encoding(unit) <- "UTF-8"
+  } else {
+    unit <- iconv(unit, from = "latin1", to = "UTF-8")
+  }
+  trimws(unit)
+}
+
+# For each unit given: how many microvolts one of it is. NA for a unit that is
+# not a voltage, is blank or is not known here. The micro sign is written in
+# several ways (micro sign, Greek mu, and the two bytes of Japanese software).
+.bdf_microvolts_per_unit <- function(units) {
+  units[units %in% c("\u00b5V", "\u03bcV", "\u0083\u00caV")] <- "uV"
+  per_unit <- c(uV = 1, mV = 1e3, V = 1e6, nV = 1e-3)
+  unname(per_unit[units])
+}
+
 #' Convert Digital Values to Physical Units
 #'
 #' @param digital Integer vector of digital values
 #' @param digital_min Digital minimum from header
 #' @param digital_max Digital maximum from header
-#' @param physical_min Physical minimum from header (microV)
-#' @param physical_max Physical maximum from header (microV)
-#' @return Numeric vector of physical values
+#' @param physical_min Physical minimum from header, in the channel's own unit
+#' @param physical_max Physical maximum from header, in the channel's own unit
+#' @return Numeric vector of physical values, in the channel's own unit
 #' @keywords internal
 digital_to_physical <- function(digital, digital_min, digital_max, 
                                 physical_min, physical_max) {
@@ -217,6 +239,16 @@ extract_events_native <- function(status_signal, sampling_rate) {
 #'            (default). Same rules as \code{eog}; a channel name cannot be
 #'            listed in both. Mirrors MNE-Python's \code{misc} argument.
 #' @return An object of class 'eeg' created with new_eeg()
+#' @details
+#' \strong{Units.} The package works in microvolts. Every channel of a BDF file
+#' states its own unit in the header, and a voltage given in \code{mV},
+#' \code{V} or \code{nV} is converted to microvolts as it is read. \code{uV},
+#' also when written with the micro sign, needs no conversion. A channel whose
+#' unit is not a voltage, is blank or is not one of these is kept as the file
+#' stores it, and with \code{verbose = TRUE} its name is printed.
+#' \code{metadata$recording_units} holds the unit of each channel as the file
+#' states it, and \code{metadata$data_units} the unit its numbers are in after
+#' reading. Both are named by channel.
 #' @export
 read_bdf_native <- function(file_path, verbose = TRUE, chunk_records = 100,
                             eog = NULL, misc = NULL) {
@@ -310,6 +342,29 @@ read_bdf_native <- function(file_path, verbose = TRUE, chunk_records = 100,
     channel_types[eeg_channel_names %in% misc] <- "misc"
   }
 
+  # ========== UNITS ==========
+  # The package works in microvolts. Each channel states in the header which
+  # unit its numbers are in, so a voltage in another unit is converted as it is
+  # read. What is not a voltage is left as stored.
+  file_units <- header$physicalDim[eeg_idx]
+  per_unit   <- .bdf_microvolts_per_unit(file_units)
+  to_uv      <- ifelse(is.na(per_unit), 1, per_unit)
+
+  if (verbose) {
+    found <- unique(file_units)
+    cat("  Units in the file: ",
+        paste0(ifelse(nzchar(found), found, "blank"), " (",
+               tabulate(match(file_units, found)), ")", collapse = ", "),
+        "; voltages are loaded in uV\n", sep = "")
+    if (anyNA(per_unit)) {
+      kept <- which(is.na(per_unit))
+      cat("  NOTE: not in uV, kept as the file stores them: ",
+          paste0(eeg_channel_names[kept], " (",
+                 ifelse(nzchar(file_units[kept]), file_units[kept], "blank"),
+                 ")", collapse = ", "), "\n", sep = "")
+    }
+  }
+
   # ========== PREPARE OUTPUT STORAGE ==========
   n_samples_final <- header$totalSamples[1]
   n_eeg_channels <- length(eeg_idx)
@@ -374,8 +429,8 @@ read_bdf_native <- function(file_path, verbose = TRUE, chunk_records = 100,
         if (ch %in% eeg_idx) {
           eeg_row <- which(eeg_idx == ch)
           
-          # Convert to physical units immediately to save memory
-          eeg_data_physical[eeg_row, col_range] <- digital_to_physical(
+          # Convert to physical units, and to uV, immediately to save memory
+          eeg_data_physical[eeg_row, col_range] <- to_uv[eeg_row] * digital_to_physical(
             ch_data,
             header$digitalMin[ch],
             header$digitalMax[ch],
@@ -414,6 +469,9 @@ read_bdf_native <- function(file_path, verbose = TRUE, chunk_records = 100,
     device = "BioSemi",
     n_channels_recorded = header$nChannels,
     n_eeg_channels = n_eeg_channels,
+    recording_units = stats::setNames(file_units, eeg_channel_names),
+    data_units = stats::setNames(ifelse(is.na(per_unit), file_units, "uV"),
+                                 eeg_channel_names),
     status_channel_name = header$labels[status_idx],
     reference_scheme = "Biosemi CMS/DRL (Common Mode Sense / Driven Right Leg)",
     duration_seconds = max(times),

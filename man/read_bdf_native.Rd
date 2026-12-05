@@ -38,3 +38,14 @@ An object of class 'eeg' created with new_eeg()
 \description{
 Read BDF File with Native R Implementation (Memory-Efficient Chunked Version)
 }
+\details{
+\strong{Units.} The package works in microvolts. Every channel of a BDF file
+states its own unit in the header, and a voltage given in \code{mV},
+\code{V} or \code{nV} is converted to microvolts as it is read. \code{uV},
+also when written with the micro sign, needs no conversion. A channel whose
+unit is not a voltage, is blank or is not one of these is kept as the file
+stores it, and with \code{verbose = TRUE} its name is printed.
+\code{metadata$recording_units} holds the unit of each channel as the file
+states it, and \code{metadata$data_units} the unit its numbers are in after
+reading. Both are named by channel.
+}

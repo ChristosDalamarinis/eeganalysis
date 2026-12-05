@@ -29,7 +29,7 @@
 #
 # Author: Christos Dalamarinis
 # Date: Dec - 2026
-# Status: In development
+# Status: Tested
 # ============================================================================
 
 # The checks on the settings that both wavelet makers take (plain comments, no

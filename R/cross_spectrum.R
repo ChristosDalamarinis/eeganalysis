@@ -19,6 +19,9 @@
 # the steps of a Fourier transform. The numbers follow the reference
 # implementation exactly, so they can be compared with it to rounding.
 #
+# What to do with the result is in R/cross_spectrum_tools.R: the mean over
+# frequency bands, coherence and phase lag, and a picture of the matrices.
+#
 # Not to be confused with compute_csd() in R/csd.R: that one is the current
 # source density (the surface Laplacian), a different thing with the same
 # three letters.
@@ -223,6 +226,11 @@
 #'   Mod(S[1, 2]) / sqrt(Re(S[1, 1]) * Re(S[2, 2]))   # coherence
 #'   Arg(S[1, 2]) * 180 / pi                         # degrees, > 0: Cz ahead
 #'
+#'   # The same for every pair and frequency at once, and the mean over a band
+#'   coh   <- eeg_coherence(cs)
+#'   alpha <- eeg_cross_spectrum_mean(cs, fmin = 8, fmax = 12)
+#'   plot(alpha, mode = "coh")
+#'
 #'   # Only 8 to 12 Hz, from the first half second. n_fft = 1024 pads the
 #'   # trials with zeros, so the frequencies are sampling rate / 1024 apart
 #'   cs <- eeg_cross_spectrum(epochs, fmin = 8, fmax = 12, tmax = 0.5,
@@ -240,8 +248,10 @@
 #'   cs$frequencies
 #' }
 #'
-#' @seealso \code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
-#'   \code{\link{eeg_tfr}}, \code{\link{epoch_eeg}}
+#' @seealso \code{\link{eeg_cross_spectrum_mean}}, \code{\link{eeg_coherence}},
+#'   \code{\link{plot.eeg_cross_spectrum}}, \code{\link{eeg_psd_welch}},
+#'   \code{\link{eeg_multitaper}}, \code{\link{eeg_tfr}},
+#'   \code{\link{epoch_eeg}}
 #' @export
 eeg_cross_spectrum <- function(input_obj,
                                method      = c("fourier", "multitaper", "morlet"),
@@ -753,6 +763,40 @@ eeg_cross_spectrum <- function(input_obj,
 }
 
 
+# ----------------------------------------------------------------------------
+# Small helpers for the printed text (plain comments, no help page). They work
+# on a result of eeg_cross_spectrum() and on a mean over bands of it
+# (eeg_cross_spectrum_mean()), which has a matrix 'bands' of the lowest and the
+# highest frequency of each band.
+#   .xspec_from_to(v)         "3" for one value, "1 to 32" for a range
+#   .xspec_band_labels(x)     one label for each band: "8-12", or "10" for a
+#                             band of one frequency
+#   .xspec_frequency_text(x)  what follows "Frequencies:" in the printed text
+# ----------------------------------------------------------------------------
+.xspec_from_to <- function(v) {
+  v <- round(v, 3)
+  if (min(v) == max(v)) paste(v[1L]) else paste(min(v), "to", max(v))
+}
+
+.xspec_band_labels <- function(x) {
+  low  <- round(x[["bands"]][, 1L], 3)
+  high <- round(x[["bands"]][, 2L], 3)
+  ifelse(low == high, as.character(low), paste0(low, "-", high))
+}
+
+.xspec_frequency_text <- function(x) {
+  if (!is.null(x[["bands"]])) {
+    labels <- .xspec_band_labels(x)
+    shown  <- if (length(labels) > 5L) c(labels[1:5], "...") else labels
+    return(paste0(length(labels), if (length(labels) == 1L) " band" else " bands",
+                  ", the mean over ", paste(shown, collapse = ", "), " Hz"))
+  }
+  steps <- unique(round(diff(x[["frequencies"]]), 6))
+  paste0(length(x[["frequencies"]]), " (", .xspec_from_to(x[["frequencies"]]),
+         " Hz", if (length(steps) == 1L) paste0(", every ", steps, " Hz"), ")")
+}
+
+
 #' Print Method for eeg_cross_spectrum Objects
 #'
 #' Prints a short summary of a cross-spectral density, as made by
@@ -763,11 +807,7 @@ eeg_cross_spectrum <- function(input_obj,
 #' @return Invisibly returns x.
 #' @export
 print.eeg_cross_spectrum <- function(x, ...) {
-  from_to <- function(v) {
-    v <- round(v, 3)
-    if (min(v) == max(v)) paste(v[1L]) else paste(min(v), "to", max(v))
-  }
-  steps <- unique(round(diff(x$frequencies), 6))
+  from_to <- .xspec_from_to
 
   cat("\n")
   cat(strrep("=", 60), "\n")
@@ -776,10 +816,7 @@ print.eeg_cross_spectrum <- function(x, ...) {
 
   cat("Method:            ", toupper(x$method), "\n")
   cat("Channels:          ", length(x$channels), "\n")
-  cat("Frequencies:       ", length(x$frequencies),
-      paste0("(", from_to(x$frequencies), " Hz",
-             if (length(steps) == 1L) paste0(", every ", steps, " Hz"), ")"),
-      "\n")
+  cat("Frequencies:       ", .xspec_frequency_text(x), "\n")
   cat("Time stretch:      ", x$n_times, "time points",
       paste0("(", from_to(c(x$tmin, x$tmax)), " s)"), "\n")
   if (!is.null(x$n_fft)) {                          # not for Morlet

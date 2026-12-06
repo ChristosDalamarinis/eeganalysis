@@ -6,12 +6,14 @@
 \usage{
 eeg_cross_spectrum(
   input_obj,
-  method = c("fourier"),
+  method = c("fourier", "multitaper"),
   fmin = 0,
   fmax = Inf,
   tmin = NULL,
   tmax = NULL,
   n_fft = NULL,
+  bandwidth = NULL,
+  low_bias = TRUE,
   channels = "eeg",
   exclude = character(0),
   verbose = TRUE
@@ -20,8 +22,8 @@ eeg_cross_spectrum(
 \arguments{
 \item{input_obj}{Epochs, class \code{'eeg_epochs'}, with the data loaded.}
 
-\item{method}{The way to get the Fourier values. Only \code{"fourier"} so
-far.}
+\item{method}{\code{"fourier"} (the default, one Hann window) or
+\code{"multitaper"} (several Slepian windows).}
 
 \item{fmin, fmax}{Numeric. The lowest and the highest frequency of the result,
 in Hz. Defaults: 0 and \code{Inf} (up to half the sampling rate). The zero
@@ -37,6 +39,19 @@ apart.}
 \item{n_fft}{A whole number or \code{NULL}. The length of the Fourier
 transform. The default (\code{NULL}) is the number of time points of the
 stretch. It cannot be smaller than that.}
+
+\item{bandwidth}{Numeric or \code{NULL}. Only for \code{method =
+"multitaper"}. The width of the frequency band of the tapers, in Hz. The
+default (\code{NULL}) is a time-bandwidth product of 4. It must be at
+least the sampling rate divided by the number of time points of the
+stretch (a product of 0.5). Giving it with \code{method = "fourier"} is an
+error.}
+
+\item{low_bias}{Logical. Only for \code{method = "multitaper"}. If
+\code{TRUE} (the default), tapers with a concentration ratio of 0.9 or
+less are left out. If \code{FALSE}, all tapers are used, each weighted by
+its ratio. Giving it with \code{method = "fourier"} is an error, even
+with its default value.}
 
 \item{channels}{Which channels to use: channel names, channel types
 (\code{"eeg"}, \code{"eog"}, ..., or \code{"all"}) or row numbers. The
@@ -58,7 +73,7 @@ Unit: power per Hz (uV^2/Hz).}
 \item{frequencies}{The frequencies of the third dimension, in Hz.}
 \item{channels}{Channel names.}
 \item{channel_types}{Channel types of those channels.}
-\item{method}{\code{"fourier"}.}
+\item{method}{\code{"fourier"} or \code{"multitaper"}.}
 \item{n_fft}{The length of the Fourier transform.}
 \item{tmin, tmax}{The first and the last time point of the stretch used,
 in seconds.}
@@ -66,6 +81,9 @@ in seconds.}
 \item{n_epochs}{The number of trials in the average.}
 \item{sampling_rate}{Sampling rate in Hz.}
 \item{units}{\code{"uV^2/Hz"}.}
+\item{n_tapers, time_bandwidth, bandwidth}{Only for the multitaper method:
+the number of tapers used, the time-bandwidth product and the
+bandwidth in Hz.}
 }
 }
 \description{
@@ -94,6 +112,31 @@ of two channels at one frequency is
 over the trials. The factor 8/3 gives back the power that the Hann window
 takes away, and the division by the sampling rate makes the unit
 power per Hz. The zero frequency is never part of the result.
+
+\strong{Method \code{"multitaper"}.} In each trial and each channel the mean
+is removed. Then not one window but several are used, the Slepian windows
+(tapers). Each taper gives its own Fourier transform of the trial, and the
+cross-spectra of the tapers are added with weights. The weight of a taper is
+its concentration ratio: the share of its energy that stays inside the
+band (between 0 and 1). The cross-spectrum of two channels at one frequency
+is \code{2 * sum(r_k * X_ik * Conj(X_jk)) / sum(r_k) / sampling_rate},
+averaged over the trials, where \code{r_k} is the ratio of taper k and
+\code{X_ik} is the Fourier value of channel i with taper k. There is no
+factor 8/3: the squared values of a taper add up to 1 or a little less, so
+they take no power away the way the Hann window does. The
+diagonal is the multitaper power spectrum. Every taper looks at the trial in
+another way, so the average over the tapers is steadier than the value of
+one window.
+
+The width of the band of the tapers is set by \code{bandwidth}, in Hz. What
+counts is the time-bandwidth product, \code{bandwidth * n_times / (2 *
+sampling_rate)}. Its default is 4, which is a bandwidth of 8 Hz for a
+stretch of 1 s. A trial gets twice that number of tapers (8 for the
+default), and with \code{low_bias = TRUE} the tapers with a ratio of 0.9 or
+less are left out (usually the last one, so 7). A larger bandwidth gives
+more tapers and a smoother result, but each frequency then mixes in more of
+the frequencies around it. The product must be at least 0.5, which is a
+bandwidth of at least the step between the frequencies.
 
 \strong{Which frequencies.} Every step of the Fourier transform between
 \code{fmin} and \code{fmax}. The step is the sampling rate divided by
@@ -140,6 +183,11 @@ channels and 128 frequencies are 134 MB.
   # trials with zeros, so the frequencies are sampling rate / 1024 apart
   cs <- eeg_cross_spectrum(epochs, fmin = 8, fmax = 12, tmax = 0.5,
                            n_fft = 1024)
+
+  # The multitaper method. Its default band is 8 Hz wide for a stretch of
+  # 1 s; here a narrower band of 4 Hz
+  cs <- eeg_cross_spectrum(epochs, method = "multitaper", bandwidth = 4)
+  cs$n_tapers                       # how many tapers were used
 }
 
 }

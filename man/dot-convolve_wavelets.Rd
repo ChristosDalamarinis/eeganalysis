@@ -32,6 +32,11 @@ the wavelet are padded with zeros, their transforms multiplied, and the
 product transformed back. The result of a full convolution is longer than the
 signal by the length of the wavelet minus 1, and its middle part is kept.
 
+The transform is as long as the signal plus half of the longest wavelet, not
+the whole wavelet. The end of the full convolution then wraps round onto the
+start of the transform, but only onto values that are not kept, so the kept
+values are the same as with a longer transform, to rounding.
+
 Near the two ends of the signal a part of the wavelet has no signal under it,
 so the values within half a wavelet of an end are less reliable than the
 others.

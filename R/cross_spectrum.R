@@ -9,9 +9,12 @@
 # itself) is the ordinary power spectrum. It is one answer for the whole time
 # stretch, averaged over all trials, so it does not change over time.
 #
-# This module has the Fourier method (one Hann-windowed Fourier transform of
-# each trial). The numbers follow the reference implementation exactly, so
-# they can be compared with it to rounding.
+# This module has two methods. The Fourier method takes one Hann-windowed
+# Fourier transform of each trial. The multitaper method takes several, each
+# with another Slepian window (taper), and adds their cross-spectra with
+# weights. Both rest on one helper, .xspec_tapered(), that slides any set of
+# windows over the trials. The numbers follow the reference implementation
+# exactly, so they can be compared with it to rounding.
 #
 # Not to be confused with compute_csd() in R/csd.R: that one is the current
 # source density (the surface Laplacian), a different thing with the same
@@ -48,6 +51,31 @@
 #' takes away, and the division by the sampling rate makes the unit
 #' power per Hz. The zero frequency is never part of the result.
 #'
+#' \strong{Method \code{"multitaper"}.} In each trial and each channel the mean
+#' is removed. Then not one window but several are used, the Slepian windows
+#' (tapers). Each taper gives its own Fourier transform of the trial, and the
+#' cross-spectra of the tapers are added with weights. The weight of a taper is
+#' its concentration ratio: the share of its energy that stays inside the
+#' band (between 0 and 1). The cross-spectrum of two channels at one frequency
+#' is \code{2 * sum(r_k * X_ik * Conj(X_jk)) / sum(r_k) / sampling_rate},
+#' averaged over the trials, where \code{r_k} is the ratio of taper k and
+#' \code{X_ik} is the Fourier value of channel i with taper k. There is no
+#' factor 8/3: the squared values of a taper add up to 1 or a little less, so
+#' they take no power away the way the Hann window does. The
+#' diagonal is the multitaper power spectrum. Every taper looks at the trial in
+#' another way, so the average over the tapers is steadier than the value of
+#' one window.
+#'
+#' The width of the band of the tapers is set by \code{bandwidth}, in Hz. What
+#' counts is the time-bandwidth product, \code{bandwidth * n_times / (2 *
+#' sampling_rate)}. Its default is 4, which is a bandwidth of 8 Hz for a
+#' stretch of 1 s. A trial gets twice that number of tapers (8 for the
+#' default), and with \code{low_bias = TRUE} the tapers with a ratio of 0.9 or
+#' less are left out (usually the last one, so 7). A larger bandwidth gives
+#' more tapers and a smoother result, but each frequency then mixes in more of
+#' the frequencies around it. The product must be at least 0.5, which is a
+#' bandwidth of at least the step between the frequencies.
+#'
 #' \strong{Which frequencies.} Every step of the Fourier transform between
 #' \code{fmin} and \code{fmax}. The step is the sampling rate divided by
 #' \code{n_fft}. With the default \code{n_fft} (the number of time points of
@@ -76,8 +104,8 @@
 #' channels and 128 frequencies are 134 MB.
 #'
 #' @param input_obj Epochs, class \code{'eeg_epochs'}, with the data loaded.
-#' @param method The way to get the Fourier values. Only \code{"fourier"} so
-#'   far.
+#' @param method \code{"fourier"} (the default, one Hann window) or
+#'   \code{"multitaper"} (several Slepian windows).
 #' @param fmin,fmax Numeric. The lowest and the highest frequency of the result,
 #'   in Hz. Defaults: 0 and \code{Inf} (up to half the sampling rate). The zero
 #'   frequency is never part of the result. \code{fmax} must be larger than
@@ -90,6 +118,17 @@
 #' @param n_fft A whole number or \code{NULL}. The length of the Fourier
 #'   transform. The default (\code{NULL}) is the number of time points of the
 #'   stretch. It cannot be smaller than that.
+#' @param bandwidth Numeric or \code{NULL}. Only for \code{method =
+#'   "multitaper"}. The width of the frequency band of the tapers, in Hz. The
+#'   default (\code{NULL}) is a time-bandwidth product of 4. It must be at
+#'   least the sampling rate divided by the number of time points of the
+#'   stretch (a product of 0.5). Giving it with \code{method = "fourier"} is an
+#'   error.
+#' @param low_bias Logical. Only for \code{method = "multitaper"}. If
+#'   \code{TRUE} (the default), tapers with a concentration ratio of 0.9 or
+#'   less are left out. If \code{FALSE}, all tapers are used, each weighted by
+#'   its ratio. Giving it with \code{method = "fourier"} is an error, even
+#'   with its default value.
 #' @param channels Which channels to use: channel names, channel types
 #'   (\code{"eeg"}, \code{"eog"}, ..., or \code{"all"}) or row numbers. The
 #'   default is \code{"eeg"}.
@@ -107,7 +146,7 @@
 #'   \item{frequencies}{The frequencies of the third dimension, in Hz.}
 #'   \item{channels}{Channel names.}
 #'   \item{channel_types}{Channel types of those channels.}
-#'   \item{method}{\code{"fourier"}.}
+#'   \item{method}{\code{"fourier"} or \code{"multitaper"}.}
 #'   \item{n_fft}{The length of the Fourier transform.}
 #'   \item{tmin, tmax}{The first and the last time point of the stretch used,
 #'     in seconds.}
@@ -115,6 +154,9 @@
 #'   \item{n_epochs}{The number of trials in the average.}
 #'   \item{sampling_rate}{Sampling rate in Hz.}
 #'   \item{units}{\code{"uV^2/Hz"}.}
+#'   \item{n_tapers, time_bandwidth, bandwidth}{Only for the multitaper method:
+#'     the number of tapers used, the time-bandwidth product and the
+#'     bandwidth in Hz.}
 #' }
 #'
 #' @examples
@@ -135,21 +177,28 @@
 #'   # trials with zeros, so the frequencies are sampling rate / 1024 apart
 #'   cs <- eeg_cross_spectrum(epochs, fmin = 8, fmax = 12, tmax = 0.5,
 #'                            n_fft = 1024)
+#'
+#'   # The multitaper method. Its default band is 8 Hz wide for a stretch of
+#'   # 1 s; here a narrower band of 4 Hz
+#'   cs <- eeg_cross_spectrum(epochs, method = "multitaper", bandwidth = 4)
+#'   cs$n_tapers                       # how many tapers were used
 #' }
 #'
 #' @seealso \code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
 #'   \code{\link{eeg_tfr}}, \code{\link{epoch_eeg}}
 #' @export
 eeg_cross_spectrum <- function(input_obj,
-                               method   = c("fourier"),
-                               fmin     = 0,
-                               fmax     = Inf,
-                               tmin     = NULL,
-                               tmax     = NULL,
-                               n_fft    = NULL,
-                               channels = "eeg",
-                               exclude  = character(0),
-                               verbose  = TRUE) {
+                               method    = c("fourier", "multitaper"),
+                               fmin      = 0,
+                               fmax      = Inf,
+                               tmin      = NULL,
+                               tmax      = NULL,
+                               n_fft     = NULL,
+                               bandwidth = NULL,
+                               low_bias  = TRUE,
+                               channels  = "eeg",
+                               exclude   = character(0),
+                               verbose   = TRUE) {
   # ---- input checks ----
   method      <- match.arg(method)
   input_class <- class(input_obj)[1L]
@@ -180,6 +229,25 @@ eeg_cross_spectrum <- function(input_obj,
   }
   if (!is.logical(verbose) || length(verbose) != 1L || is.na(verbose)) {
     stop("verbose must be TRUE or FALSE.", call. = FALSE)
+  }
+  # the arguments of one method are an error with the other, not ignored
+  if (method == "fourier") {
+    if (!is.null(bandwidth)) {
+      stop("'bandwidth' is only used with method = \"multitaper\".",
+           call. = FALSE)
+    }
+    if (!missing(low_bias)) {
+      stop("'low_bias' is only used with method = \"multitaper\".",
+           call. = FALSE)
+    }
+  } else {
+    if (!is.logical(low_bias) || length(low_bias) != 1L || is.na(low_bias)) {
+      stop("low_bias must be TRUE or FALSE.", call. = FALSE)
+    }
+    if (!is.null(bandwidth) && (!is.numeric(bandwidth) ||
+        length(bandwidth) != 1L || !is.finite(bandwidth))) {
+      stop("bandwidth must be a single number (Hz) or NULL.", call. = FALSE)
+    }
   }
 
   sr    <- input_obj$sampling_rate
@@ -214,6 +282,10 @@ eeg_cross_spectrum <- function(input_obj,
   # ---- the frequencies ----
   fr <- .xspec_frequencies(n_fft, sr, fmin, fmax)
 
+  # ---- the tapers (multitaper only) ----
+  mt <- NULL
+  if (method == "multitaper") mt <- .xspec_tapers(n_t, sr, bandwidth, low_bias)
+
   # ---- slow drifts (the reference warns the same way) ----
   .xspec_warn_unfiltered(input_obj)
 
@@ -237,27 +309,34 @@ eeg_cross_spectrum <- function(input_obj,
   }
 
   # ---- the cross-spectral density ----
-  csd <- .xspec_fourier(x, sr, n_fft, fr$bins)
+  csd <- if (method == "fourier") {
+    .xspec_fourier(x, sr, n_fft, fr$bins)
+  } else {
+    .xspec_multitaper(x, sr, n_fft, fr$bins, mt$tapers, mt$weights)
+  }
   chan_names <- input_obj$channels
   dimnames(csd) <- list(chan_names, chan_names, NULL)
 
-  structure(
-    list(
-      csd           = csd,
-      frequencies   = fr$freqs,
-      channels      = chan_names,
-      channel_types = input_obj$channel_types,
-      method        = method,
-      n_fft         = n_fft,
-      tmin          = times[use_t[1L]],
-      tmax          = times[use_t[n_t]],
-      n_times       = n_t,
-      n_epochs      = dim(x)[3L],
-      sampling_rate = sr,
-      units         = "uV^2/Hz"
-    ),
-    class = "eeg_cross_spectrum"
+  out <- list(
+    csd           = csd,
+    frequencies   = fr$freqs,
+    channels      = chan_names,
+    channel_types = input_obj$channel_types,
+    method        = method,
+    n_fft         = n_fft,
+    tmin          = times[use_t[1L]],
+    tmax          = times[use_t[n_t]],
+    n_times       = n_t,
+    n_epochs      = dim(x)[3L],
+    sampling_rate = sr,
+    units         = "uV^2/Hz"
   )
+  if (method == "multitaper") {
+    out$n_tapers       <- ncol(mt$tapers)
+    out$time_bandwidth <- mt$half_nbw
+    out$bandwidth      <- mt$bandwidth
+  }
+  structure(out, class = "eeg_cross_spectrum")
 }
 
 
@@ -342,27 +421,30 @@ eeg_cross_spectrum <- function(input_obj,
 
 
 # ----------------------------------------------------------------------------
-# The Fourier cross-spectral density.
-#   x     channels x time points x trials (numbers, no NA)
-#   sr    sampling rate
-#   n_fft length of the Fourier transform (not less than the time points)
-#   bins  the bins to keep, counted from 0 (the zero frequency)
+# The sum over trials and tapers of weight_k * X_i * Conj(X_j), the part that
+# the two methods share. A "taper" is a window: the Fourier method has one (the
+# Hann window), the multitaper method several.
+#   x        channels x time points x trials (numbers, no NA)
+#   n_fft    length of the Fourier transform (not less than the time points)
+#   bins     the bins to keep, counted from 0 (the zero frequency)
+#   tapers   time points x number of tapers
+#   weights  one number for each taper: what its cross-spectrum is multiplied by
 #   max_values  about how many Fourier values to hold at once (see below)
-# Returns a complex array channels x channels x length(bins), the average over
-# the trials of 2 * X_i * Conj(X_j) * (8 / 3) / n_times / sr.
+# In each trial and each channel the mean is removed first, then each taper is
+# multiplied in, the end is padded with zeros up to n_fft and the transform is
+# taken. Returns a complex array channels x channels x length(bins) that is not
+# yet scaled (the methods scale it differently).
 # The trials are done in blocks, so the Fourier values of all trials never
 # have to sit in memory at once: a block holds about 'max_values' of them (16
-# bytes each), but always at least one trial. The block size does not change
-# the result, beyond the order in which the trials are added.
+# bytes each) for one taper, but always at least one trial. The block size does
+# not change the result, beyond the order in which the trials are added.
 # ----------------------------------------------------------------------------
-.xspec_fourier <- function(x, sr, n_fft, bins, max_values = 4e6) {
+.xspec_tapered <- function(x, n_fft, bins, tapers, weights, max_values = 4e6) {
   n_ch <- dim(x)[1L]
   n_t  <- dim(x)[2L]
   n_ep <- dim(x)[3L]
   n_f  <- length(bins)
 
-  # the Hann window with its first and last value at 0
-  win <- 0.5 - 0.5 * cos(2 * pi * (0:(n_t - 1L)) / (n_t - 1L))
   # An even n_fft has a bin at half the sampling rate. It is the only bin of a
   # one-sided spectrum that has no mirror image, so the reference divides it
   # by sqrt(2) to keep the power right.
@@ -375,17 +457,83 @@ eeg_cross_spectrum <- function(input_obj,
     m  <- length(ep)
     # one column for each channel of each trial, time down the rows
     mat <- matrix(aperm(x[, , ep, drop = FALSE], c(2L, 1L, 3L)), nrow = n_t)
-    mat <- (mat - rep(colMeans(mat), each = n_t)) * win
-    if (n_fft > n_t) mat <- rbind(mat, matrix(0, n_fft - n_t, ncol(mat)))
-    ft <- stats::mvfft(mat)[bins + 1L, , drop = FALSE]
-    if (length(nyq_row) == 1L) ft[nyq_row, ] <- ft[nyq_row, ] / sqrt(2)
-    dim(ft) <- c(n_f, n_ch, m)
-    for (f in seq_len(n_f)) {
-      xf <- matrix(ft[f, , ], nrow = n_ch, ncol = m)
-      out[, , f] <- out[, , f] + xf %*% Conj(t(xf))
+    mat <- mat - rep(colMeans(mat), each = n_t)
+    for (k in seq_len(ncol(tapers))) {
+      tap <- mat * tapers[, k]
+      if (n_fft > n_t) tap <- rbind(tap, matrix(0, n_fft - n_t, ncol(tap)))
+      ft <- stats::mvfft(tap)[bins + 1L, , drop = FALSE]
+      if (length(nyq_row) == 1L) ft[nyq_row, ] <- ft[nyq_row, ] / sqrt(2)
+      dim(ft) <- c(n_f, n_ch, m)
+      for (f in seq_len(n_f)) {
+        xf <- matrix(ft[f, , ], nrow = n_ch, ncol = m)
+        out[, , f] <- out[, , f] + weights[k] * (xf %*% Conj(t(xf)))
+      }
     }
   }
+  out
+}
+
+
+# ----------------------------------------------------------------------------
+# The Fourier cross-spectral density: the average over the trials of
+# 2 * X_i * Conj(X_j) * (8 / 3) / n_times / sr, with one Hann window (its first
+# and last value at 0). The 8/3 gives back the power that the window takes
+# away. The arguments are those of .xspec_tapered().
+# ----------------------------------------------------------------------------
+.xspec_fourier <- function(x, sr, n_fft, bins, max_values = 4e6) {
+  n_t <- dim(x)[2L]
+  n_ep <- dim(x)[3L]
+  win <- 0.5 - 0.5 * cos(2 * pi * (0:(n_t - 1L)) / (n_t - 1L))
+  out <- .xspec_tapered(x, n_fft, bins, matrix(win, ncol = 1L), 1, max_values)
   out * (2 * (8 / 3) / n_t / sr / n_ep)
+}
+
+
+# ----------------------------------------------------------------------------
+# The multitaper cross-spectral density: the average over the trials of
+# 2 * sum(r_k * X_ik * Conj(X_jk)) / sum(r_k) / sr, where r_k is the
+# concentration ratio of taper k (its 'weights') and X_ik the Fourier value of
+# channel i with taper k. The squared values of a taper add up to 1 or a little
+# less (the end point that makes it periodic is dropped), so there is no 8/3.
+# 'tapers' (time points x number of tapers) and 'weights' come from
+# .xspec_tapers().
+# ----------------------------------------------------------------------------
+.xspec_multitaper <- function(x, sr, n_fft, bins, tapers, weights,
+                              max_values = 4e6) {
+  n_ep <- dim(x)[3L]
+  out  <- .xspec_tapered(x, n_fft, bins, tapers, weights, max_values)
+  out * (2 / sum(weights) / sr / n_ep)
+}
+
+
+# ----------------------------------------------------------------------------
+# The Slepian tapers of the multitaper method, for a stretch of n_t time points.
+# The time-bandwidth product is bandwidth * n_t / (2 * sr), or 4 when no
+# bandwidth is given. A stretch gets floor(2 * product) tapers; with low_bias
+# the ones with a ratio of 0.9 or less are left out. Returns the tapers (time
+# points x number of tapers), their ratios ('weights'), the product and the
+# bandwidth in Hz that goes with it.
+# ----------------------------------------------------------------------------
+.xspec_tapers <- function(n_t, sr, bandwidth, low_bias) {
+  half_nbw <- if (is.null(bandwidth)) 4 else bandwidth * n_t / (2 * sr)
+  if (half_nbw < 0.5) {
+    stop("A bandwidth of ", bandwidth, " Hz gives a time-bandwidth product of ",
+         signif(half_nbw, 4), ", below 0.5. Use a bandwidth of at least ",
+         signif(sr / n_t, 4), " Hz (the sampling rate divided by the number ",
+         "of time points).", call. = FALSE)
+  }
+  if (n_t < 4L || half_nbw >= (n_t + 1) / 2) {
+    stop("A stretch of ", n_t, " time points is too short for ",
+         if (is.null(bandwidth)) "the default" else "this", " bandwidth (a ",
+         "time-bandwidth product of ", signif(half_nbw, 4), "): it needs at ",
+         "least 4 time points and more than 2 * product - 1. Use a longer ",
+         "stretch or a smaller bandwidth.", call. = FALSE)
+  }
+  mt <- .mtaper_windows(n_t, half_nbw, as.integer(2 * half_nbw), low_bias)
+  list(tapers    = mt$tapers,
+       weights   = mt$weights,
+       half_nbw  = half_nbw,
+       bandwidth = 2 * half_nbw * sr / n_t)
 }
 
 
@@ -419,6 +567,11 @@ print.eeg_cross_spectrum <- function(x, ...) {
   cat("Time stretch:      ", x$n_times, "time points",
       paste0("(", from_to(c(x$tmin, x$tmax)), " s)"), "\n")
   cat("Fourier length:    ", x$n_fft, "\n")
+  if (!is.null(x$n_tapers)) {                       # multitaper only
+    cat("Tapers:            ", x$n_tapers,
+        paste0("(time-bandwidth ", signif(x$time_bandwidth, 4),
+               ", bandwidth ", signif(x$bandwidth, 4), " Hz)"), "\n")
+  }
   cat("Trials:            ", x$n_epochs, "\n")
   cat("Sampling rate:     ", x$sampling_rate, "Hz\n")
   cat("Unit:              ", x$units, "\n")

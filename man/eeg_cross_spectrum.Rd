@@ -229,6 +229,11 @@ channels and 128 frequencies are 134 MB.
   Mod(S[1, 2]) / sqrt(Re(S[1, 1]) * Re(S[2, 2]))   # coherence
   Arg(S[1, 2]) * 180 / pi                         # degrees, > 0: Cz ahead
 
+  # The same for every pair and frequency at once, and the mean over a band
+  coh   <- eeg_coherence(cs)
+  alpha <- eeg_cross_spectrum_mean(cs, fmin = 8, fmax = 12)
+  plot(alpha, mode = "coh")
+
   # Only 8 to 12 Hz, from the first half second. n_fft = 1024 pads the
   # trials with zeros, so the frequencies are sampling rate / 1024 apart
   cs <- eeg_cross_spectrum(epochs, fmin = 8, fmax = 12, tmax = 0.5,
@@ -248,6 +253,8 @@ channels and 128 frequencies are 134 MB.
 
 }
 \seealso{
-\code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
-\code{\link{eeg_tfr}}, \code{\link{epoch_eeg}}
+\code{\link{eeg_cross_spectrum_mean}}, \code{\link{eeg_coherence}},
+\code{\link{plot.eeg_cross_spectrum}}, \code{\link{eeg_psd_welch}},
+\code{\link{eeg_multitaper}}, \code{\link{eeg_tfr}},
+\code{\link{epoch_eeg}}
 }

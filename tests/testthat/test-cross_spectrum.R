@@ -9,11 +9,14 @@
 # The diagonal (a channel with itself) is the ordinary power spectrum. It is one
 # answer for the whole time stretch, averaged over all trials.
 #
-# This file tests the Fourier method (suites 1 to 11) and the multitaper
-# method (suites 12 to 14). The helpers .xspec_stretch(), .xspec_frequencies(),
-# .xspec_warn_unfiltered(), .xspec_tapers() and .xspec_tapered() do the work
-# and are tested through eeg_cross_spectrum(), except .xspec_fourier() and
-# .xspec_multitaper(), whose block size is also tested directly.
+# This file tests the Fourier method (suites 1 to 11), the multitaper method
+# (suites 12 to 14) and the Morlet method (suites 15 to 17). The helpers
+# .xspec_stretch(), .xspec_frequencies(), .xspec_warn_unfiltered(),
+# .xspec_tapers(), .xspec_tapered(), .xspec_morlet_args() and
+# .xspec_morlet_rows() do the work and are tested through
+# eeg_cross_spectrum(), except .xspec_fourier(), .xspec_multitaper() and
+# .xspec_morlet(), whose block size is also tested directly, and
+# .xspec_morlet_rows(), which is also tested on its own.
 #
 # Functions tested:
 #   1. eeg_cross_spectrum()
@@ -34,6 +37,9 @@
 #  12. Multitaper: reference numbers
 #  13. Multitaper: known answers and the same answer in another way
 #  14. Multitaper: the arguments, the result, and what it shares with Fourier
+#  15. Morlet: reference numbers
+#  16. Morlet: known answers and the same answer in another way
+#  17. Morlet: the arguments, the result, and what it shares with the others
 # ============================================================================
 
 # ----------------------------------------------------------------------------
@@ -1181,4 +1187,559 @@ test_that("multitaper: the warning about slow drifts is given too", {
 test_that("the default method is still Fourier", {
   expect_identical(eeg_cross_spectrum(cs_epochs(), verbose = FALSE)$method, "fourier")
   expect_identical(cs()$csd, cs(method = "fourier")$csd)
+})
+
+# ============================================================================
+# 15. Morlet: reference numbers
+# ============================================================================
+
+# What the reference implementation gives for the same kind of trials with the
+# Morlet method (uV^2/Hz), pasted in as numbers so that the test needs nothing
+# but R. The trials have 64 time points at 64 Hz, except where the name says
+# otherwise (ref_ml16: 16 points at 16 Hz; the others after ref_ml_long: 256
+# points at 256 Hz). Each setup holds its frequencies, the cycles, the first and
+# the last time point of the stretch, its number of time points, and the pairs
+# of channels that were kept (S12 is channel A with B). The comment above each
+# setup gives the length of its wavelets in samples: a wavelet longer than the
+# trial is allowed and gives a warning.
+#
+# Two setups are made to catch a copy that is too clean. ref_ml_stretch has
+# tmax on a time point, where the reference keeps one sample less on the right
+# than a full wavelet needs (about 1e-7 of the result). ref_ml_mixed has cycles
+# that grow faster than the frequency, so that the wavelet of the lowest
+# frequency is not the longest and the reference cuts out too little (about 1
+# percent of the result). The function must give the reference's numbers, not
+# the numbers of an exact calculation.
+
+# ref_ml_default: wavelet lengths [59, 45, 29, 23]
+ref_ml_default <- list(
+  frequencies = c(12.0, 16.0, 24.0, 30.0),
+  n_cycles = c(7.0),
+  tmin = 0.0, tmax = 0.984375, n_times = 64L,
+  S11 = complex(real = c(0.008909788528664498, 0.0071085474195980835, 0.0007755563882208808, 0.0003010485954568103),
+          imaginary = c(0.0, 0.0, 0.0, 0.0)),
+  S12 = complex(real = c(0.0013288760824773493, 0.0006340650664809616, 0.0002505438520500912, 0.00022130015364397565),
+          imaginary = c(0.00040615649315026684, -4.950583112203654e-05, 2.848987469982981e-05, 4.842466424418765e-06)),
+  S13 = complex(real = c(5.441473228313169e-05, 0.00045591079809561907, 9.1170827185073e-05, 0.00010577816669775151),
+          imaginary = c(-0.00041966024116495506, 8.588693924848392e-05, -0.00011538940660196934, -9.999097573185675e-06)),
+  S22 = complex(real = c(0.0008109184506654312, 0.0004412004111963897, 0.00023854606228942323, 0.00020284061346258856),
+          imaginary = c(0.0, 0.0, 0.0, 0.0)),
+  S23 = complex(real = c(0.0005669268529909647, 0.0004046655169845908, 0.00023812543332703346, 0.000206418448778498),
+          imaginary = c(-0.0003684539761749006, 4.6535474182448116e-05, 7.607179951162074e-06, 1.5530438628044586e-06)),
+  S33 = complex(real = c(0.022650843652945524, 0.006630004621277343, 0.0034513567402266374, 0.0029629635527816094),
+          imaginary = c(0.0, 0.0, 0.0, 0.0))
+)
+
+# ref_ml_c3: wavelet lengths [51, 31, 15, 11]
+ref_ml_c3 <- list(
+  frequencies = c(6.0, 10.0, 20.0, 30.0),
+  n_cycles = c(3.0),
+  tmin = 0.0, tmax = 0.984375, n_times = 64L,
+  S11 = complex(real = c(0.07296837002094587, 0.013618892025072294, 0.004615754578865407, 0.001273787499278573),
+          imaginary = c(0.0, 0.0, 0.0, 0.0)),
+  S12 = complex(real = c(0.03999371980521281, 0.004869913881742363, 0.0006523316083222489, 0.00033961023749413185),
+          imaginary = c(0.033012700290272645, 0.002840575505851489, 0.0001504659288611293, 3.8465976056717416e-05))
+)
+
+# ref_ml_vec: wavelet lengths [25, 25, 25, 23]
+ref_ml_vec <- list(
+  frequencies = c(8.0, 12.0, 20.0, 30.0),
+  n_cycles = c(2.0, 3.0, 5.0, 7.0),
+  tmin = 0.0, tmax = 0.984375, n_times = 64L,
+  S11 = complex(real = c(0.06635242350599721, 0.010495305094174713, 0.004414959481762939, 0.0003010485954568101),
+          imaginary = c(0.0, 0.0, 0.0, 0.0)),
+  S12 = complex(real = c(0.03436642085062673, 0.002664325882272978, 0.00036609391237192617, 0.00022130015364397557),
+          imaginary = c(0.030286077983314313, 0.0013833244590918585, -3.285272428173759e-05, 4.842466424418756e-06))
+)
+
+# ref_ml_long: wavelet lengths [179, 89, 45]
+ref_ml_long <- list(
+  frequencies = c(4.0, 8.0, 16.0),
+  n_cycles = c(7.0),
+  tmin = 0.0, tmax = 0.984375, n_times = 64L,
+  S11 = complex(real = c(0.18766224821651104, 0.01227854843530143, 0.0071085474195980835),
+          imaginary = c(0.0, 0.0, 0.0)),
+  S12 = complex(real = c(0.07848819992919902, 0.0026804944459265538, 0.0006340650664809622),
+          imaginary = c(0.11816552477638043, 0.0018836612848005994, -4.950583112203632e-05))
+)
+
+# ref_ml16: wavelet lengths [13, 9, 7]
+ref_ml16 <- list(
+  frequencies = c(4.0, 6.0, 8.0),
+  n_cycles = c(2.0),
+  tmin = 0.0, tmax = 0.9375, n_times = 16L,
+  S11 = complex(real = c(0.4514411142473135, 0.1652178547476264, 0.151967484057212),
+          imaginary = c(0.0, 0.0, 0.0)),
+  S12 = complex(real = c(0.23073805421952376, 0.08178056563709425, 0.07578628408579764),
+          imaginary = c(0.22916278353342395, 0.07529159571200367, 2.1285020254676668e-17))
+)
+
+# ref_ml_stretch: wavelet lengths [119, 71, 45]
+ref_ml_stretch <- list(
+  frequencies = c(24.0, 40.0, 64.0),
+  n_cycles = c(7.0),
+  tmin = 0.375, tmax = 0.5, n_times = 33L,
+  S11 = complex(real = c(0.0001694154630698906, 0.0011961267691280462, 0.0016605417896247282),
+          imaginary = c(0.0, 0.0, 0.0)),
+  S12 = complex(real = c(-0.00013765620412239634, -3.213904734670701e-08, -2.9469611560614197e-10),
+          imaginary = c(-7.48399426204788e-05, -1.7109497102882862e-07, 1.60555365549922e-10))
+)
+
+# ref_ml_stretch_off: wavelet lengths [119, 71, 45]
+ref_ml_stretch_off <- list(
+  frequencies = c(24.0, 40.0, 64.0),
+  n_cycles = c(7.0),
+  tmin = 0.375, tmax = 0.51953125, n_times = 38L,
+  S11 = complex(real = c(0.00016941546164490884, 0.0011961266568286562, 0.0016605417426117602),
+          imaginary = c(0.0, 0.0, 0.0)),
+  S12 = complex(real = c(-0.00010977722836301554, -2.8440509305833307e-07, 3.5875273227867775e-10),
+          imaginary = c(-0.00014184008985938248, 1.6027545797293755e-07, -3.785662023597687e-10))
+)
+
+# ref_ml_tmin: wavelet lengths [119, 71, 45]
+ref_ml_tmin <- list(
+  frequencies = c(24.0, 40.0, 64.0),
+  n_cycles = c(7.0),
+  tmin = 0.75, tmax = 0.99609375, n_times = 64L,
+  S11 = complex(real = c(0.0006057113145522923, 0.001456292274967806, 0.0016754693109703866),
+          imaginary = c(0.0, 0.0, 0.0)),
+  S12 = complex(real = c(-0.00041607688641486916, 9.274888856543746e-05, 7.769456778748384e-05),
+          imaginary = c(0.0007050916306662605, -2.513828967699562e-05, 3.835854506386355e-05))
+)
+
+# ref_ml_tmax: wavelet lengths [119, 71, 45]
+ref_ml_tmax <- list(
+  frequencies = c(24.0, 40.0, 64.0),
+  n_cycles = c(7.0),
+  tmin = 0.0, tmax = 0.25, n_times = 65L,
+  S11 = complex(real = c(0.0006093025824180676, 0.0014566104246450818, 0.0017485410227691324),
+          imaginary = c(0.0, 0.0, 0.0)),
+  S12 = complex(real = c(0.0011851927835525085, 0.00017543029352801688, 0.00011150197082026931),
+          imaginary = c(-0.0004141430265826, 9.230795796511332e-05, -1.5570674809398367e-05))
+)
+
+# ref_ml_mixed: wavelet lengths [81, 305]
+ref_ml_mixed <- list(
+  frequencies = c(10.0, 40.0),
+  n_cycles = c(2.0, 30.0),
+  tmin = 0.5, tmax = 0.59765625, n_times = 26L,
+  S11 = complex(real = c(0.03335719041923005, 5.289503551565487e-05),
+          imaginary = c(0.0, 0.0)),
+  S12 = complex(real = c(0.01760098603037389, 3.1221364803817876e-05),
+          imaginary = c(0.015996525888706706, 7.844051348470817e-06))
+)
+
+ml <- function(ep = ep64(), ...) cs(ep, method = "morlet", ...)
+ep16  <- function() cs_epochs(ref_data(n_t = 16L), sr = 16)
+ep256 <- function() cs_epochs(ref_data(n_t = 256L), sr = 256)
+
+# The result against what the reference gave for one setup (everything the
+# setup holds: the frequencies, the cycles, the stretch and the pairs)
+ml_pairs <- list(S11 = c(1, 1), S12 = c(1, 2), S13 = c(1, 3),
+                 S22 = c(2, 2), S23 = c(2, 3), S33 = c(3, 3))
+expect_agrees <- function(r, ref) {
+  expect_identical(r$frequencies, ref$frequencies)
+  expect_equal(r$n_cycles, rep_len(ref$n_cycles, length(ref$frequencies)))
+  expect_equal(c(r$tmin, r$tmax), c(ref$tmin, ref$tmax))
+  expect_identical(r$n_times, ref$n_times)
+  for (nm in intersect(names(ml_pairs), names(ref))) {
+    p <- ml_pairs[[nm]]
+    expect_lt(rel_diff(r$csd[p[1L], p[2L], ], ref[[nm]]), 1e-10)
+  }
+}
+
+test_that("morlet: every pair of channels at every frequency agrees with the reference", {
+  r <- ml(frequencies = ref_ml_default$frequencies)
+  expect_identical(r$method, "morlet")
+  expect_identical(dim(r$csd), c(3L, 3L, 4L))
+  expect_false("n_fft" %in% names(r))
+  expect_agrees(r, ref_ml_default)
+})
+
+test_that("morlet: fewer cycles, and one number of cycles for each frequency, agree", {
+  expect_agrees(ml(frequencies = ref_ml_c3$frequencies, n_cycles = 3), ref_ml_c3)
+  expect_agrees(ml(frequencies = ref_ml_vec$frequencies,
+                   n_cycles = ref_ml_vec$n_cycles), ref_ml_vec)
+})
+
+test_that("morlet: frequencies in any order keep their order", {
+  fr <- c(30, 12, 24, 16)                   # the reference has 12, 16, 24, 30
+  r  <- ml(frequencies = fr)
+  expect_identical(r$frequencies, fr)
+  expect_lt(rel_diff(r$csd[1, 1, ], ref_ml_default$S11[c(4, 1, 3, 2)]), 1e-10)
+  expect_lt(rel_diff(r$csd[1, 2, ], ref_ml_default$S12[c(4, 1, 3, 2)]), 1e-10)
+})
+
+test_that("morlet: a wavelet longer than the trial is allowed, with a warning, and agrees", {
+  expect_warning(r <- ml(frequencies = ref_ml_long$frequencies),
+                 "wavelets \\(179 samples\\) is longer than the data it is slid along \\(64 samples\\)")
+  expect_agrees(r, ref_ml_long)
+  # wavelets that fit give no warning
+  expect_silent(ml(frequencies = ref_ml_default$frequencies))
+})
+
+test_that("morlet: a wavelet as long as the data gives no warning, one sample longer does", {
+  # a 12 Hz wavelet of 7 cycles has 59 samples at 64 Hz
+  expect_silent(ml(cs_epochs(ref_data(n_t = 59L), sr = 64), frequencies = 12))
+  expect_warning(ml(cs_epochs(ref_data(n_t = 58L), sr = 64), frequencies = 12),
+                 "wavelets \\(59 samples\\) is longer than the data it is slid along \\(58 samples\\)")
+})
+
+test_that("morlet: the 16-point trials of the Fourier tests agree too", {
+  expect_agrees(ml(ep16(), frequencies = ref_ml16$frequencies, n_cycles = 2), ref_ml16)
+})
+
+test_that("morlet: a time stretch agrees, with tmax on a time point and between two", {
+  expect_agrees(ml(ep256(), frequencies = ref_ml_stretch$frequencies,
+                   tmin = 0.375, tmax = 0.5), ref_ml_stretch)
+  expect_agrees(ml(ep256(), frequencies = ref_ml_stretch_off$frequencies,
+                   tmin = 0.375, tmax = 0.52), ref_ml_stretch_off)
+})
+
+test_that("morlet: only tmin, or only tmax, agrees", {
+  expect_agrees(ml(ep256(), frequencies = ref_ml_tmin$frequencies, tmin = 0.75), ref_ml_tmin)
+  expect_agrees(ml(ep256(), frequencies = ref_ml_tmax$frequencies, tmax = 0.25), ref_ml_tmax)
+})
+
+test_that("morlet: cycles that grow faster than the frequency give the reference's numbers", {
+  # 10 Hz with 2 cycles has a wavelet of 81 samples, 40 Hz with 30 cycles one
+  # of 305; the rows around the stretch are cut for the shorter one
+  expect_warning(r <- ml(ep256(), frequencies = ref_ml_mixed$frequencies,
+                         n_cycles = ref_ml_mixed$n_cycles, tmin = 0.5, tmax = 0.6),
+                 "\\(305 samples\\)")
+  expect_agrees(r, ref_ml_mixed)
+})
+
+test_that("morlet: the rows around the stretch are found the way the reference finds them", {
+  times <- (0:63) / 64
+  # tmin and tmax on time points (rows 17 and 33), half a wavelet of 5 rows:
+  # 5 rows before the stretch, but only 4 after it
+  expect_identical(.xspec_morlet_rows(times, 0.25, 0.5, 5L, 17:33), 12:37)
+  # tmax between two time points: the stretch ends at row 34, 5 rows after it
+  expect_identical(.xspec_morlet_rows(times, 0.25, 0.52, 5L, 17:34), 12:39)
+  # no tmin and no tmax: everything
+  expect_identical(.xspec_morlet_rows(times, NULL, NULL, 5L, 1:64), 1:64)
+  # cut off at the ends of the epoch
+  expect_identical(.xspec_morlet_rows(times, 0.03, 0.97, 50L, 3:63), 1:64)
+  # a wavelet of one sample has no half: the stretch is never cut into
+  expect_identical(.xspec_morlet_rows(times, 0.25, 0.5, 0L, 17:33), 17:33)
+})
+
+# ============================================================================
+# 16. Morlet: known answers and the same answer in another way
+# ============================================================================
+
+test_that("morlet: a channel that is ahead has a positive angle", {
+  r <- ml(cs_epochs(lead_data(), sr = 64), frequencies = 10, n_cycles = 5)
+  # not exact: the trial ends, and the wave at minus 10 Hz leaks in a little
+  expect_equal(Arg(r$csd[1, 2, 1]),  pi / 4, tolerance = 3e-3)
+  expect_equal(Arg(r$csd[2, 1, 1]), -pi / 4, tolerance = 3e-3)
+})
+
+test_that("morlet: coherence is 1 for channels that keep their phase, 0 for others", {
+  r <- ml(cs_epochs(lead_data(), sr = 64), frequencies = 10, n_cycles = 5)
+  coherence <- function(i, j) Mod(r$csd[i, j, 1]) /
+    sqrt(Re(r$csd[i, i, 1]) * Re(r$csd[j, j, 1]))
+  expect_equal(coherence(1, 2), 1, tolerance = 1e-3)
+  expect_lt(coherence(1, 3), 1e-3)
+})
+
+test_that("morlet: Hermitian, and a channel with itself is real and not negative", {
+  r <- ml(frequencies = c(12, 16, 24, 30))
+  for (i in 1:3) {
+    d <- r$csd[i, i, ]
+    expect_lt(max(abs(Im(d))), 1e-12 * max(Re(d)))
+    expect_true(all(Re(d) >= 0))
+    for (j in 1:3) {
+      expect_equal(r$csd[j, i, ], Conj(r$csd[i, j, ]), tolerance = 1e-12)
+    }
+  }
+})
+
+test_that("morlet: white noise gives 2 * variance / sampling rate: the unit is power per Hz", {
+  set.seed(1)
+  x <- array(rnorm(1 * 128 * 300, sd = 5), dim = c(1L, 128L, 300L))
+  r <- ml(cs_epochs(x, sr = 128), frequencies = c(10, 20, 30, 40, 50), n_cycles = 5)
+  expect_equal(mean(Re(r$csd[1, 1, ])), 2 * 25 / 128, tolerance = 0.03)
+})
+
+test_that("morlet and Fourier give the same power for white noise", {
+  set.seed(1)
+  x  <- array(rnorm(1 * 128 * 300, sd = 5), dim = c(1L, 128L, 300L))
+  ep <- cs_epochs(x, sr = 128)
+  a  <- mean(Re(cs(ep)$csd[1, 1, 2:60]))
+  b  <- mean(Re(ml(ep, frequencies = c(10, 20, 30, 40, 50), n_cycles = 5)$csd[1, 1, ]))
+  expect_equal(b / a, 1, tolerance = 0.03)
+})
+
+test_that("morlet: the order of the trials and a repeated trial change nothing, a scale squares", {
+  x   <- ref_data(n_t = 64L)
+  fr  <- c(16, 24)
+  ref <- ml(cs_epochs(x, sr = 64), frequencies = fr)$csd
+  expect_lt(rel_diff(ml(cs_epochs(x[, , c(3, 5, 1, 4, 2)], sr = 64), frequencies = fr)$csd, ref), 1e-12)
+  one   <- ml(cs_epochs(x[, , 2, drop = FALSE], sr = 64), frequencies = fr)
+  three <- ml(cs_epochs(x[, , c(2, 2, 2)], sr = 64), frequencies = fr)
+  expect_identical(three$n_epochs, 3L)
+  expect_lt(rel_diff(three$csd, one$csd), 1e-12)
+  # three times the voltage is nine times the power
+  expect_lt(rel_diff(ml(cs_epochs(3 * x, sr = 64), frequencies = fr)$csd, 9 * ref), 1e-12)
+})
+
+# The same sums in plain R: each wavelet from its formula (a wave times a bell
+# of n_cycles / (2 * pi * f) seconds, up to 5 bells on each side, squared sizes
+# adding up to 2), slid along every channel of every trial by direct summation
+# with zeros outside the data, the products of the pairs averaged over the
+# time points of the stretch and over the trials.
+plain_ml <- function(data, sr, freqs, n_cycles, stretch = seq_len(dim(data)[2L])) {
+  n_ch <- dim(data)[1L]; n_t <- dim(data)[2L]; n_ep <- dim(data)[3L]
+  n_cycles <- rep_len(n_cycles, length(freqs))
+  out <- array(0 + 0i, dim = c(n_ch, n_ch, length(freqs)))
+  for (k in seq_along(freqs)) {
+    sigma <- n_cycles[k] / (2 * pi * freqs[k])
+    h     <- ceiling((5 * sigma) / (1 / sr)) - 1L      # samples on each side of the middle
+    tt    <- (-h):h / sr
+    w     <- exp(2i * pi * freqs[k] * tt) * exp(-tt^2 / (2 * sigma^2))
+    w     <- w / (sqrt(0.5) * sqrt(sum(Mod(w)^2)))
+    for (e in seq_len(n_ep)) {
+      psi <- matrix(0 + 0i, n_ch, length(stretch))
+      for (ch in seq_len(n_ch)) for (m in seq_along(stretch)) {
+        s <- stretch[m]
+        p <- max(1L, s - h):min(n_t, s + h)               # the data under the wavelet
+        psi[ch, m] <- sum(data[ch, p, e] * w[s - p + h + 1L])
+      }
+      for (i in seq_len(n_ch)) for (j in seq_len(n_ch)) {
+        out[i, j, k] <- out[i, j, k] + sum(psi[i, ] * Conj(psi[j, ]))
+      }
+    }
+  }
+  out / (length(stretch) * n_ep * sr)
+}
+
+test_that("morlet: the mean of a trial is not removed, as in the reference", {
+  # Fourier and multitaper take the mean off first. A wavelet does not, and
+  # next to the end of the trial, where it lies partly over empty space, a
+  # constant is a step. 100 added to one channel changes the answer a lot.
+  x <- ref_data(n_t = 64L)
+  y <- x
+  y[2, , ] <- y[2, , ] + 100
+  fr <- c(16, 24)
+  a  <- ml(cs_epochs(x, sr = 64), frequencies = fr)
+  b  <- ml(cs_epochs(y, sr = 64), frequencies = fr)
+  expect_gt(rel_diff(b$csd, a$csd), 1)
+  expect_lt(rel_diff(b$csd, plain_ml(y, 64, fr, 7)), 1e-10)
+})
+
+test_that("morlet: it agrees with the same sums written out in plain R", {
+  set.seed(7)
+  x <- array(rnorm(4 * 40 * 6), dim = c(4L, 40L, 6L))
+  x[2, , ] <- x[2, , ] + 0.5 * x[1, , ]
+  ep <- cs_epochs(x, sr = 80)
+  # frequencies that are not on any Fourier grid, one number of cycles for each
+  r <- ml(ep, frequencies = c(7.3, 15, 30), n_cycles = c(2, 3, 5))
+  expect_lt(rel_diff(r$csd, plain_ml(x, 80, c(7.3, 15, 30), c(2, 3, 5))), 1e-10)
+  # wavelets longer than the 40 time points
+  expect_warning(r <- ml(ep, frequencies = c(4, 9)), "longer than the data")
+  expect_lt(rel_diff(r$csd, plain_ml(x, 80, c(4, 9), 7)), 1e-10)
+})
+
+test_that("morlet: a stretch is the full convolution cut to the stretch, when tmax is off a time point", {
+  set.seed(8)
+  x  <- array(rnorm(3 * 120 * 4), dim = c(3L, 120L, 4L))
+  ep <- cs_epochs(x, sr = 120)
+  r  <- ml(ep, frequencies = c(20, 30), n_cycles = 3, tmin = 0.3, tmax = 0.51)
+  idx <- which(ep$times >= 0.3 - 1e-10 & ep$times < 0.51 + 1e-10)
+  expect_identical(r$n_times, length(idx))
+  expect_lt(rel_diff(r$csd, plain_ml(x, 120, c(20, 30), 3, idx)), 1e-10)
+  # with tmax on a time point the reference leaves out the last sample of the
+  # wavelet at the end of the stretch: close, but not the full convolution
+  on <- ml(ep, frequencies = c(20, 30), n_cycles = 3, tmin = 0.3, tmax = 0.5)
+  idx_on <- which(ep$times >= 0.3 - 1e-10 & ep$times < 0.5 + 1e-10)
+  d <- rel_diff(on$csd, plain_ml(x, 120, c(20, 30), 3, idx_on))
+  expect_gt(d, 1e-10)
+  expect_lt(d, 1e-5)
+})
+
+test_that("morlet: a single channel, trial and frequency work", {
+  x <- ref_data(n_t = 64L)[1, , 1, drop = FALSE]
+  r <- ml(cs_epochs(x, sr = 64), frequencies = 12.5, n_cycles = 4)
+  expect_identical(dim(r$csd), c(1L, 1L, 1L))
+  expect_lt(rel_diff(r$csd, plain_ml(x, 64, 12.5, 4)), 1e-10)
+})
+
+test_that("morlet: a frequency gives the same number alone and with others", {
+  fr  <- c(24, 40, 64)
+  all <- ml(ep256(), frequencies = fr)
+  for (k in seq_along(fr)) {
+    one <- ml(ep256(), frequencies = fr[k])
+    expect_lt(rel_diff(one$csd[, , 1], all$csd[, , k]), 1e-12)
+  }
+})
+
+test_that("morlet: the size of the blocks of trials does not change the answer", {
+  set.seed(10)
+  x   <- array(rnorm(3 * 60 * 9), dim = c(3L, 60L, 9L))
+  wl  <- .morlet_wavelets(60, c(8, 12), 3, zero_mean = FALSE)
+  rel <- 5:50
+  one  <- .xspec_morlet(x, rel, 60, wl, max_values = 1)
+  many <- .xspec_morlet(x, rel, 60, wl, max_values = 60 * 3 * 4)
+  all  <- .xspec_morlet(x, rel, 60, wl)
+  expect_lt(rel_diff(one, all), 1e-12)
+  expect_lt(rel_diff(many, all), 1e-12)
+})
+
+# ============================================================================
+# 17. Morlet: the arguments, the result, and what it shares with the others
+# ============================================================================
+
+test_that("frequencies and n_cycles belong to the Morlet method", {
+  expect_error(cs(frequencies = 10), "only used with method = \"morlet\"")
+  expect_error(cs(method = "multitaper", frequencies = 10), "only used with method = \"morlet\"")
+  expect_error(cs(n_cycles = 7), "only used with method = \"morlet\"")     # even the default
+  expect_error(cs(method = "multitaper", n_cycles = 3), "only used with method = \"morlet\"")
+})
+
+test_that("the arguments of the other methods are refused with Morlet", {
+  expect_error(ml(frequencies = 12, fmin = 4), "not used with method = \"morlet\"")
+  expect_error(ml(frequencies = 12, fmax = 20), "not used with method = \"morlet\"")
+  expect_error(ml(frequencies = 12, fmin = 0), "not used with method = \"morlet\"")
+  expect_error(ml(frequencies = 12, n_fft = 64), "only used with method = \"fourier\" or")
+  expect_error(ml(frequencies = 12, bandwidth = 4), "only used with method = \"multitaper\"")
+  expect_error(ml(frequencies = 12, low_bias = TRUE), "only used with method = \"multitaper\"")
+})
+
+test_that("morlet needs frequencies, each above 0 and not above half the sampling rate", {
+  expect_error(ml(), "needs 'frequencies'")
+  for (bad in list("a", NA_real_, c(10, NA), 0, -5, c(10, 0), Inf, numeric(0), TRUE)) {
+    expect_error(ml(frequencies = bad), "frequencies must be numbers above 0")
+  }
+  expect_error(ml(frequencies = 33), "half the sampling rate \\(32 Hz\\)")
+  expect_error(ml(frequencies = c(10, 40)), "Got 40 Hz")
+  # half the sampling rate itself is allowed
+  expect_s3_class(ml(frequencies = 32, n_cycles = 3), "eeg_cross_spectrum")
+})
+
+test_that("n_cycles must be one number above 0, or one for each frequency", {
+  for (bad in list("a", 0, -1, NA_real_, Inf, c(3, 4), numeric(0), TRUE)) {
+    expect_error(ml(frequencies = c(12, 16, 24), n_cycles = bad), "n_cycles must be")
+  }
+  expect_error(ml(frequencies = 12, n_cycles = c(3, 4)), "n_cycles must be")
+  r <- ml(frequencies = c(12, 16), n_cycles = c(3, 4))
+  expect_identical(r$n_cycles, c(3, 4))
+})
+
+test_that("morlet: the result has the fields of Fourier, without n_fft, and the cycles", {
+  r <- ml(frequencies = c(12, 24))
+  expect_s3_class(r, "eeg_cross_spectrum")
+  expect_identical(names(r), c("csd", "frequencies", "channels", "channel_types",
+                               "method", "tmin", "tmax", "n_times", "n_epochs",
+                               "sampling_rate", "units", "n_cycles"))
+  expect_identical(dimnames(r$csd), list(c("A", "B", "C"), c("A", "B", "C"), NULL))
+  expect_identical(r$n_cycles, c(7, 7))
+  expect_identical(r$units, "uV^2/Hz")
+  expect_identical(r$n_epochs, 5L)
+  expect_identical(r$n_times, 64L)
+  expect_identical(r$tmin, 0)
+  expect_equal(r$tmax, 63 / 64)
+  expect_identical(r$sampling_rate, 64)
+  expect_null(r$n_tapers)
+})
+
+test_that("morlet: the printed summary shows the cycles, not a Fourier length or tapers", {
+  text <- paste(capture.output(print(ml(frequencies = c(12, 16, 24, 30)))), collapse = "\n")
+  expect_match(text, "Method: +MORLET")
+  expect_match(text, "Wavelet cycles: +7")
+  expect_match(text, "Frequencies: +4 \\(12 to 30 Hz\\)")
+  expect_false(grepl("Fourier length", text))
+  expect_false(grepl("Tapers", text))
+  varied <- paste(capture.output(print(ml(frequencies = c(12, 16, 24, 30),
+                                          n_cycles = c(2, 3, 5, 7)))), collapse = "\n")
+  expect_match(varied, "Wavelet cycles: +2 to 7")
+  # one frequency needs no step, and the other methods show no cycles
+  expect_match(paste(capture.output(print(ml(frequencies = 12))), collapse = "\n"),
+               "Frequencies: +1 \\(12 Hz\\)")
+  expect_false(grepl("Wavelet cycles", paste(capture.output(print(cs())), collapse = "\n")))
+})
+
+test_that("morlet: tmin and tmax are checked as they are with the other methods", {
+  expect_error(ml(frequencies = 12, tmin = 0.5, tmax = 0.5), "larger than tmin")
+  expect_error(ml(frequencies = 12, tmin = -1), "before the start of the epochs")
+  expect_error(ml(frequencies = 12, tmax = 5), "after the end of the epochs")
+  expect_error(ml(frequencies = 12, tmin = 0, tmax = 0.01), "At least 2 are needed")
+  r <- ml(frequencies = 12)
+  expect_identical(c(r$tmin, r$tmax, r$n_times), c(0, 63 / 64, 64))
+})
+
+test_that("morlet: trials with a missing value are left out, also in the data around the stretch", {
+  x  <- ref_data(n_t = 256L)
+  fr <- c(24, 40, 64)
+  # the stretch is rows 97 to 129; the wavelet of 24 Hz (119 samples) uses 59
+  # rows on each side, so rows 38 to 187 are used
+  clean <- ml(cs_epochs(x, sr = 256), frequencies = fr, tmin = 0.375, tmax = 0.5)
+  for (row in c(100, 40, 150)) {
+    y <- x
+    y[2, row, 3] <- NA
+    expect_warning(r <- ml(cs_epochs(y, sr = 256), frequencies = fr, tmin = 0.375, tmax = 0.5),
+                   "1 of 5 trials hold a missing value in the time stretch that is used and the data around it that the wavelets use")
+    expect_identical(r$n_epochs, 4L)
+    expect_lt(rel_diff(r$csd, ml(cs_epochs(x[, , -3], sr = 256), frequencies = fr,
+                                 tmin = 0.375, tmax = 0.5)$csd), 1e-12)
+  }
+  # outside the rows that are used a missing value does no harm
+  for (row in c(10, 200)) {
+    y <- x
+    y[2, row, 3] <- NA
+    r <- ml(cs_epochs(y, sr = 256), frequencies = fr, tmin = 0.375, tmax = 0.5)
+    expect_identical(r$csd, clean$csd)
+  }
+  y <- x
+  y[1, 100, ] <- NA
+  expect_error(ml(cs_epochs(y, sr = 256), frequencies = fr, tmin = 0.375, tmax = 0.5),
+               "Every trial holds a missing value in the time stretch that is used and the data around it")
+})
+
+test_that("morlet: the channels are chosen as they are with the other methods", {
+  ep <- cs_epochs(ref_data(n_t = 64L), sr = 64, channels = c("A", "B", "EOG1"),
+                  types = c("eeg", "eeg", "eog"))
+  expect_message(r <- eeg_cross_spectrum(ep, method = "morlet", frequencies = c(12, 24)),
+                 "2 of 3 channels used. Left out: EOG1")
+  expect_identical(r$channels, c("A", "B"))
+  all <- ml(ep, frequencies = c(12, 24), channels = "all")
+  expect_identical(dim(all$csd), c(3L, 3L, 2L))
+  expect_lt(rel_diff(all$csd[c("A", "B"), c("A", "B"), ], r$csd), 1e-12)
+})
+
+test_that("morlet: the warning about slow drifts is given too", {
+  ep <- ep64()
+  ep["baseline"] <- list(NULL)
+  expect_warning(eeg_cross_spectrum(ep, method = "morlet", frequencies = 12, verbose = FALSE),
+                 "not baseline corrected")
+  ep$preprocessing_history <- list("FIR bandpass: Bandpass (1 - 40 Hz) | window: hamming")
+  expect_silent(eeg_cross_spectrum(ep, method = "morlet", frequencies = 12, verbose = FALSE))
+})
+
+test_that("morlet: it works on what epoch_eeg() gives", {
+  tt  <- 0:3999
+  eeg <- new_eeg(rbind(sin(2 * pi * 10 * tt / 200),
+                       sin(2 * pi * 10 * tt / 200 - pi / 4) + 0.1 * cos(tt)),
+                 c("Cz", "Pz"), 200)
+  eeg$events <- data.frame(onset = c(500, 1200, 2000, 2800),
+                           onset_time = c(500, 1200, 2000, 2800) / 200,
+                           type = c(7, 3, 7, 7), description = "")
+  invisible(capture.output(
+    ep <- epoch_eeg(eeg, tmin = -0.5, tmax = 1, baseline = c(-0.2, 0),
+                    verbose = FALSE)))
+  expect_silent(r <- eeg_cross_spectrum(ep, method = "morlet", frequencies = c(10, 20),
+                                        n_cycles = 5, verbose = FALSE))
+  expect_identical(r$n_epochs, 4L)
+  expect_identical(r$n_times, 301L)
+  expect_identical(r$channels, c("Cz", "Pz"))
+  expect_equal(c(r$tmin, r$tmax), c(-0.5, 1))
+  # the 10 Hz wave: Cz is ahead of Pz
+  expect_gt(Arg(r$csd["Cz", "Pz", 1]), 0.5)
+  # a stretch from -0.2 to 0.8 s, with the data around it for the wavelets
+  expect_silent(s <- eeg_cross_spectrum(ep, method = "morlet", frequencies = 10,
+                                        n_cycles = 5, tmin = -0.2, tmax = 0.8,
+                                        verbose = FALSE))
+  expect_identical(s$n_times, 201L)
+  expect_equal(c(s$tmin, s$tmax), c(-0.2, 0.8))
 })

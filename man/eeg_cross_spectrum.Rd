@@ -6,7 +6,7 @@
 \usage{
 eeg_cross_spectrum(
   input_obj,
-  method = c("fourier", "multitaper"),
+  method = c("fourier", "multitaper", "morlet"),
   fmin = 0,
   fmax = Inf,
   tmin = NULL,
@@ -14,6 +14,8 @@ eeg_cross_spectrum(
   n_fft = NULL,
   bandwidth = NULL,
   low_bias = TRUE,
+  frequencies = NULL,
+  n_cycles = 7,
   channels = "eeg",
   exclude = character(0),
   verbose = TRUE
@@ -22,13 +24,15 @@ eeg_cross_spectrum(
 \arguments{
 \item{input_obj}{Epochs, class \code{'eeg_epochs'}, with the data loaded.}
 
-\item{method}{\code{"fourier"} (the default, one Hann window) or
-\code{"multitaper"} (several Slepian windows).}
+\item{method}{\code{"fourier"} (the default, one Hann window),
+\code{"multitaper"} (several Slepian windows) or \code{"morlet"} (Morlet
+wavelets, at frequencies that you choose).}
 
 \item{fmin, fmax}{Numeric. The lowest and the highest frequency of the result,
 in Hz. Defaults: 0 and \code{Inf} (up to half the sampling rate). The zero
 frequency is never part of the result. \code{fmax} must be larger than
-\code{fmin}.}
+\code{fmin}. Not for \code{method = "morlet"}, where the frequencies are
+given with \code{frequencies}: giving them there is an error.}
 
 \item{tmin, tmax}{Numeric or \code{NULL}. The start and the end of the time
 stretch to use, in seconds, on the time axis of the epochs. A time point
@@ -38,20 +42,32 @@ apart.}
 
 \item{n_fft}{A whole number or \code{NULL}. The length of the Fourier
 transform. The default (\code{NULL}) is the number of time points of the
-stretch. It cannot be smaller than that.}
+stretch. It cannot be smaller than that. Not for \code{method =
+"morlet"}: giving it there is an error.}
 
 \item{bandwidth}{Numeric or \code{NULL}. Only for \code{method =
 "multitaper"}. The width of the frequency band of the tapers, in Hz. The
 default (\code{NULL}) is a time-bandwidth product of 4. It must be at
 least the sampling rate divided by the number of time points of the
-stretch (a product of 0.5). Giving it with \code{method = "fourier"} is an
-error.}
+stretch (a product of 0.5). Giving it with \code{method = "fourier"} or
+\code{"morlet"} is an error.}
 
 \item{low_bias}{Logical. Only for \code{method = "multitaper"}. If
 \code{TRUE} (the default), tapers with a concentration ratio of 0.9 or
 less are left out. If \code{FALSE}, all tapers are used, each weighted by
-its ratio. Giving it with \code{method = "fourier"} is an error, even
-with its default value.}
+its ratio. Giving it with \code{method = "fourier"} or \code{"morlet"} is
+an error, even with its default value.}
+
+\item{frequencies}{Numeric vector or \code{NULL}. Only for \code{method =
+"morlet"}, where it is required: the frequencies to compute the
+cross-spectral density for, in Hz, each above 0 and at most half the
+sampling rate. They can be any numbers, in any order; the result keeps
+their order. Giving it with another method is an error.}
+
+\item{n_cycles}{Numeric. Only for \code{method = "morlet"}. How many cycles
+wide each wavelet is, counted in cycles of its own frequency: one number for
+all frequencies or one number for each. Default 7. Giving it with another
+method is an error, even with its default value.}
 
 \item{channels}{Which channels to use: channel names, channel types
 (\code{"eeg"}, \code{"eog"}, ..., or \code{"all"}) or row numbers. The
@@ -73,8 +89,9 @@ Unit: power per Hz (uV^2/Hz).}
 \item{frequencies}{The frequencies of the third dimension, in Hz.}
 \item{channels}{Channel names.}
 \item{channel_types}{Channel types of those channels.}
-\item{method}{\code{"fourier"} or \code{"multitaper"}.}
-\item{n_fft}{The length of the Fourier transform.}
+\item{method}{\code{"fourier"}, \code{"multitaper"} or \code{"morlet"}.}
+\item{n_fft}{The length of the Fourier transform. Not there for the Morlet
+method.}
 \item{tmin, tmax}{The first and the last time point of the stretch used,
 in seconds.}
 \item{n_times}{The number of time points of the stretch.}
@@ -84,6 +101,8 @@ in seconds.}
 \item{n_tapers, time_bandwidth, bandwidth}{Only for the multitaper method:
 the number of tapers used, the time-bandwidth product and the
 bandwidth in Hz.}
+\item{n_cycles}{Only for the Morlet method: the number of cycles of each
+frequency, one number for each, in the order of \code{frequencies}.}
 }
 }
 \description{
@@ -138,7 +157,37 @@ more tapers and a smoother result, but each frequency then mixes in more of
 the frequencies around it. The product must be at least 0.5, which is a
 bandwidth of at least the step between the frequencies.
 
-\strong{Which frequencies.} Every step of the Fourier transform between
+\strong{Method \code{"morlet"}.} The frequencies are not those of a Fourier
+transform: you choose them with \code{frequencies}. For each one a complex
+Morlet wavelet is made (the one of \code{\link{eeg_tfr}}, but not shifted to
+a mean of zero): a wave of that frequency multiplied by a bell curve, so that
+it fades in and out. It is slid along each channel of a trial, which gives
+one complex value \code{psi} for every time point. The cross-spectrum of two
+channels at one frequency is
+\code{mean(psi_i * Conj(psi_j)) / sampling_rate}, where the mean runs over
+the time points of the stretch and the result is then averaged over the
+trials. There is no factor 2 and no window factor: a wavelet is scaled so
+that its squared values add up to 2, which does the same, so white noise
+gives the same power as with the other two methods. The mean of a trial is
+not removed, so a constant offset or a slow drift reaches the result, most
+strongly near the ends of the trial where the wavelet lies partly over empty
+space. Correct the baseline of the epochs or high-pass the recording first.
+
+How wide a wavelet is, is set by \code{n_cycles}: its bell is
+\code{n_cycles / (2 * pi * frequency)} seconds wide (one standard deviation)
+and the wavelet reaches 5 bell widths to each side. More cycles tell
+neighbouring frequencies apart better and neighbouring moments apart worse.
+With \code{tmin} or \code{tmax} the wavelets use the data just outside the
+stretch too, as far as half of the longest wavelet on each side, and only
+the stretch itself is averaged. The reference implementation finds that
+length from the wavelet of the lowest frequency, and so does this function.
+It is the longest one unless \code{n_cycles} grows faster than the
+frequency. A wavelet that is longer than the data it is slid along is
+allowed, with a warning: part of it then lies over empty space and the
+values near the ends are less reliable.
+
+\strong{Which frequencies (Fourier and multitaper).} Every step of the
+Fourier transform between
 \code{fmin} and \code{fmax}. The step is the sampling rate divided by
 \code{n_fft}. With the default \code{n_fft} (the number of time points of
 the stretch) it is 1 divided by the length of the stretch in seconds:
@@ -155,7 +204,8 @@ channel j at that frequency. The value of (j, i) is its complex conjugate.
 
 \strong{Missing values.} A trial with a missing value (\code{NA}) in the
 stretch that is used is left out of the average, with a warning, for all
-channels. If no trial is left, the function stops.
+channels. With the Morlet method the data that the wavelets use around the
+stretch count too. If no trial is left, the function stops.
 
 \strong{Slow drifts.} A slow drift in the data adds power that is not a
 rhythm. The function warns when the epochs were not baseline corrected and
@@ -188,6 +238,12 @@ channels and 128 frequencies are 134 MB.
   # 1 s; here a narrower band of 4 Hz
   cs <- eeg_cross_spectrum(epochs, method = "multitaper", bandwidth = 4)
   cs$n_tapers                       # how many tapers were used
+
+  # The Morlet method: you choose the frequencies, here 6, 10 and 20 Hz,
+  # with wavelets of 5 cycles
+  cs <- eeg_cross_spectrum(epochs, method = "morlet",
+                           frequencies = c(6, 10, 20), n_cycles = 5)
+  cs$frequencies
 }
 
 }

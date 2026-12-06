@@ -13,7 +13,10 @@
 # It rests on two internal helpers: .morlet_wavelets(), which makes the
 # wavelets, and .convolve_wavelets(), which slides them along the signal. For
 # epochs, .tfr_epochs() averages over the trials. Averaged data goes through it
-# too, with each condition counting as a single trial.
+# too, with each condition counting as a single trial. It leaves the sliding to
+# .tfr_group(), which does the same as .convolve_wavelets() for a group of
+# trials of one channel, but keeps only the sums that the average needs, so that
+# it is faster and uses less memory.
 #
 # A second method, multitaper, looks at every moment through several differently
 # shaped windows ("tapers") and puts what they give together. Its wavelets are
@@ -236,6 +239,18 @@
        weights = 2 * sweep(made$ratios, 2L, colSums(made$ratios), "/"))
 }
 
+# The length of the Fourier transform for a signal of 'n_times' samples and
+# wavelets of up to 'longest' samples (plain comments, no help page). A full
+# convolution is longer than the signal, so its end wraps round onto the start
+# of the transform. As long as the transform holds the signal plus half of the
+# longest wavelet, that end lands only on values that are not kept, because the
+# kept part starts half a wavelet in. One sample less would spoil the first kept
+# value of the longest wavelet. Padding with the whole wavelet, as was done
+# before, gives the same values to rounding but a longer, slower transform.
+.conv_size <- function(n_times, longest) {
+  stats::nextn(n_times + longest %/% 2L)
+}
+
 #' Slide Wavelets Along a Signal
 #'
 #' Convolves every channel of \code{data} with every wavelet and keeps the part
@@ -258,6 +273,11 @@
 #' the wavelet are padded with zeros, their transforms multiplied, and the
 #' product transformed back. The result of a full convolution is longer than the
 #' signal by the length of the wavelet minus 1, and its middle part is kept.
+#'
+#' The transform is as long as the signal plus half of the longest wavelet, not
+#' the whole wavelet. The end of the full convolution then wraps round onto the
+#' start of the transform, but only onto values that are not kept, so the kept
+#' values are the same as with a longer transform, to rounding.
 #'
 #' Near the two ends of the signal a part of the wavelet has no signal under it,
 #' so the values within half a wavelet of an end are less reliable than the
@@ -301,8 +321,9 @@
   }
 
   # ---- Fourier transform of the signals ----
-  # Long enough that the end of the convolution does not wrap round to its start.
-  n_fft  <- stats::nextn(n_times + longest - 1L)
+  # Long enough that the end of the convolution wraps round only onto values
+  # that are not kept (see .conv_size()).
+  n_fft  <- .conv_size(n_times, longest)
   padded <- matrix(0, n_fft, nrow(data))     # time points x channels
   padded[seq_len(n_times), ] <- t(data)
   X <- stats::mvfft(padded)
@@ -314,15 +335,67 @@
   # ---- one wavelet at a time ----
   for (k in seq_along(wavelets)) {
     w <- wavelets[[k]]
-    W <- stats::fft(c(w, numeric(n_fft - length(w))))
+    # The inverse transform needs a division by n_fft. It is done here, on the
+    # one column of the wavelet, and not on the result of every channel.
+    W <- stats::fft(c(w, numeric(n_fft - length(w)))) / n_fft
     # multiply the transforms (every channel by the same wavelet), then go back
-    full <- stats::mvfft(X * W, inverse = TRUE) / n_fft
+    full <- stats::mvfft(X * W, inverse = TRUE)
     # The middle part of the full result lines up with the signal.
     start      <- (length(w) - 1L) %/% 2L
     out[, k, ] <- t(full[start + keep, , drop = FALSE])
   }
 
   out
+}
+
+# What .tfr_epochs() needs from one group of trials of one channel (plain
+# comments, no help page). 'signals' is time points x trials, and 'made' holds
+# the wavelets and the weights of the tapers, as .tfr_wavelets() gives them.
+#
+# Like .convolve_wavelets() it slides every wavelet along every trial through
+# the Fourier transform, but it does not keep the values of every trial. For
+# each taper it gives three matrices, frequencies x kept time points, that add
+# up the trials:
+#   squared  the squared sizes of the values.
+#   re, im   the real and the imaginary part of the values after each is divided
+#            by its own size, so that only its angle (the phase) is left.
+# A value of size 0 has no angle and gives NaN, as 0 / 0 does.
+#
+# The transform of the trials is made once and used for every taper and
+# frequency. Nothing is checked here: the data must be finite and no wavelet
+# longer than the signal, and eeg_tfr() and .tfr_epochs() have seen to both.
+.tfr_group <- function(signals, made, decim) {
+  n_times <- nrow(signals)
+  keep    <- seq(1L, n_times, by = decim)       # the time points wanted
+  lens    <- lengths(made$tapers[[1L]])         # the same for every taper
+  n_f     <- length(lens)
+  n_fft   <- .conv_size(n_times, max(lens))
+
+  padded <- matrix(0, n_fft, ncol(signals))     # time points x trials
+  padded[seq_len(n_times), ] <- signals
+  X <- stats::mvfft(padded)
+
+  lapply(made$tapers, function(wavelets) {
+    squared <- matrix(0, n_f, length(keep))
+    phase_re <- squared
+    phase_im <- squared
+    for (k in seq_len(n_f)) {
+      w <- wavelets[[k]]
+      # the division that the inverse transform needs is done on the wavelet
+      W    <- stats::fft(c(w, numeric(n_fft - length(w)))) / n_fft
+      full <- stats::mvfft(X * W, inverse = TRUE)
+      # the middle part lines up with the signal: kept time points x trials
+      values <- full[(length(w) - 1L) %/% 2L + keep, , drop = FALSE]
+      x_re   <- Re(values)
+      x_im   <- Im(values)
+      square <- x_re * x_re + x_im * x_im
+      size   <- sqrt(square)
+      squared[k, ]  <- rowSums(square)
+      phase_re[k, ] <- rowSums(x_re / size)
+      phase_im[k, ] <- rowSums(x_im / size)
+    }
+    list(squared = squared, re = phase_re, im = phase_im)
+  })
 }
 
 # What eeg_tfr() does with epochs (plain comments, no help page).
@@ -354,6 +427,7 @@
   power <- itc <- stats::setNames(rep(list(empty), length(conditions)),
                                   names(conditions))
   unusable <- character(0)
+  n_tapers <- length(made$tapers)
 
   for (j in seq_along(conditions)) {
     trials <- conditions[[j]]
@@ -366,25 +440,33 @@
                                        names(conditions)[j]))
         next
       }
+      # The sums over all trials of the condition, for each taper: the sums of
+      # the groups are added up. The phases are added up before their size is
+      # taken, so a taper's ITC does not depend on how the trials were grouped.
+      total <- NULL
+      for (group in groups) {
+        # time points x trials
+        got <- .tfr_group(matrix(data[i, , group], nrow = n_tp), made, decim)
+        if (is.null(total)) {
+          total <- got
+        } else {
+          for (m in seq_len(n_tapers)) {
+            for (part in c("squared", "re", "im")) {
+              total[[m]][[part]] <- total[[m]][[part]] + got[[m]][[part]]
+            }
+          }
+        }
+      }
       power_sum <- 0
       itc_sum   <- 0
-      for (m in seq_along(made$tapers)) {
-        squared_sum <- 0
-        phase_sum   <- 0
-        for (group in groups) {
-          # trials x time
-          signals     <- t(matrix(data[i, , group], nrow = n_tp))
-          coefs       <-.convolve_wavelets(signals, made$tapers[[m]], decim)
-          size        <- Mod(coefs)
-          squared_sum <- squared_sum + colSums(size^2)     # summed over trials
-          phase_sum   <- phase_sum + colSums(coefs / size)
-        }
-        # one weight for each frequency (a column of 'squared_sum' is a time)
-        power_sum <- power_sum + made$weights[m, ] * squared_sum
-        itc_sum   <- itc_sum + Mod(phase_sum) / length(trials)
+      for (m in seq_len(n_tapers)) {
+        # one weight for each frequency (a row of 'squared' is a frequency)
+        power_sum <- power_sum + made$weights[m, ] * total[[m]]$squared
+        itc_sum   <- itc_sum +
+          sqrt(total[[m]]$re^2 + total[[m]]$im^2) / length(trials)
       }
       power[[j]][i, , ] <- power_sum / length(trials)
-      itc[[j]][i, , ]   <- itc_sum / length(made$tapers)
+      itc[[j]][i, , ]   <- itc_sum / n_tapers
     }
   }
 

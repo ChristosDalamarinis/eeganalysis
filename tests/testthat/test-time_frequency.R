@@ -83,10 +83,15 @@
 #  50. Averaged data
 #  51. Missing values, printing, baseline correction and plot()
 #  52. Reference numbers
+# Test suites for the faster way of sliding the wavelets:
+#  53. The Fourier transform and its length
+#  54. The sums of a group of trials
+#  55. Epochs against the plain sum
 #
 # The reference numbers in suites 6, 10, 16, 21, 25, 31, 36, 42, 47 and 52 (and
 # the lengths in suite 2) were measured with the reference implementation in
-# Python, so no test needs Python.
+# Python, so no test needs Python. Suites 53 to 55 compare with the convolution
+# worked out the slow, plain way in R, which shares no code with the transform.
 #
 # Author: Christos Dalamarinis
 # Date: Dec 2026
@@ -3310,6 +3315,205 @@ test_that("reference: the same with its own cycles, 5 tapers and decim", {
       expect_lt(max(abs(r$itc[[cond]][ch, , at] - itc[[cond]][[ch]])), 1e-7)
       expect_lt(max(abs(a$power[[cond]][ch, , at] - evoked[[cond]][[ch]])),
                 1e-7)
+    }
+  }
+})
+
+# ============================================================================
+# The faster way of sliding the wavelets
+# ============================================================================
+
+# The convolution is done through the Fourier transform, with a transform that
+# is as long as the signal plus half of the longest wavelet, and .tfr_group()
+# adds up the trials without keeping the values of each. These suites compare
+# all of it with the convolution worked out the slow, plain way, which shares no
+# code with the transform.
+
+size_of <- eeganalysis:::.conv_size
+group   <- eeganalysis:::.tfr_group
+
+# The convolution done by plain sums: every sample of the signal adds a copy of
+# the wavelet, and the part that lines up with the signal is kept (the same part
+# that .convolve_wavelets() keeps).
+plain_convolve <- function(x, w, decim = 1) {
+  full <- complex(length(x) + length(w) - 1L)
+  for (j in seq_along(x)) {
+    at <- j + seq_along(w) - 1L
+    full[at] <- full[at] + x[j] * w
+  }
+  full[(length(w) - 1L) %/% 2L + seq(1L, length(x), by = decim)]
+}
+
+# What eeg_tfr() should give for the trials of one channel (time points x
+# trials), worked out with plain_convolve(), taper by taper: the power and the
+# ITC, frequencies x kept time points.
+plain_tfr <- function(trials, made, decim = 1) {
+  n_keep <- length(seq(1L, nrow(trials), by = decim))
+  power  <- 0
+  itc    <- 0
+  for (m in seq_along(made$tapers)) {
+    squared <- 0
+    phases  <- 0
+    for (k in seq_len(ncol(trials))) {
+      coefs <- t(vapply(made$tapers[[m]],
+                        function(w) plain_convolve(trials[, k], w, decim),
+                        complex(n_keep)))
+      squared <- squared + Mod(coefs)^2
+      phases  <- phases + coefs / Mod(coefs)
+    }
+    power <- power + made$weights[m, ] * squared / ncol(trials)
+    itc   <- itc + Mod(phases) / ncol(trials)
+  }
+  list(power = power, itc = itc / length(made$tapers))
+}
+
+# ============================================================================
+# 53. The Fourier transform and its length
+# ============================================================================
+
+test_that("the convolution equals the plain sum for every length of signal and wavelet", {
+  set.seed(11)
+  # signal length, wavelet length: down to one sample, up to a wavelet as long
+  # as the signal, even and odd
+  sizes <- list(c(1, 1), c(2, 1), c(2, 2), c(7, 7), c(7, 4), c(64, 3),
+                c(64, 64), c(65, 64), c(65, 65), c(200, 11), c(301, 100),
+                c(301, 301))
+  for (s in sizes) {
+    x         <- rnorm(s[1])
+    complex_w <- complex(real = rnorm(s[2]), imaginary = rnorm(s[2]))
+    real_w    <- rnorm(s[2])
+    for (decim in c(1, 4)) {
+      got <- convolve(x, list(complex_w, real_w), decim)
+      expect_lt(gap(got[1, 1, ], plain_convolve(x, complex_w, decim)), 1e-10)
+      expect_lt(gap(got[1, 2, ], plain_convolve(x, real_w, decim)), 1e-10)
+    }
+  }
+})
+
+test_that("half a wavelet of padding is enough, and one sample less is not", {
+  set.seed(12)
+  # the part that lines up with the signal, from a transform of n points
+  kept_with <- function(x, w, n) {
+    X <- stats::fft(c(x, numeric(n - length(x))))
+    W <- stats::fft(c(w, numeric(n - length(w))))
+    full <- stats::fft(X * W, inverse = TRUE) / n
+    full[(length(w) - 1L) %/% 2L + seq_along(x)]
+  }
+  # signal length, wavelet length: even and odd wavelets, and as long as the
+  # signal
+  for (s in list(c(10, 2), c(10, 3), c(10, 9), c(10, 10), c(65, 64),
+                 c(65, 65), c(200, 51))) {
+    x    <- rnorm(s[1])
+    w    <- complex(real = rnorm(s[2]), imaginary = rnorm(s[2]))
+    want <- plain_convolve(x, w)
+    enough <- s[1] + s[2] %/% 2
+    expect_lt(gap(kept_with(x, w, enough), want), 1e-10)
+    # one sample less: the end wraps onto the first kept value (or, with an odd
+    # wavelet, a kept value does not even fit into the transform)
+    expect_false(isTRUE(all.equal(kept_with(x, w, enough - 1), want,
+                                  tolerance = 1e-8)))
+  }
+})
+
+test_that("the transform is a fast length that holds the signal and half a wavelet", {
+  # reference: 1536 samples and a wavelet of 896 need 1536 + 448 = 1984, and the
+  # next fast length (only the factors 2, 3 and 5) is 2000
+  expect_identical(size_of(1536, 896), 2000L)
+  for (n in c(1, 10, 600, 1536, 30720)) {
+    for (len in c(1, 2, 3, 100, 897)) {
+      got <- size_of(n, len)
+      expect_gte(got, n + len %/% 2)
+      expect_identical(got, stats::nextn(got))         # already a fast length
+      expect_lt(got, 1.25 * (n + len %/% 2) + 5)       # and not far above
+    }
+  }
+})
+
+# ============================================================================
+# 54. The sums of a group of trials
+# ============================================================================
+
+test_that(".tfr_group adds up what .convolve_wavelets() gives, for every taper", {
+  signals <- make_trials(7)[1, , ]                     # time points x trials
+  for (method in c("morlet", "multitaper")) {
+    made <- eeganalysis:::.tfr_wavelets(
+      200, c(5, 7, 23), 5, method, if (method == "multitaper") 2 else NULL)
+    for (decim in c(1, 7)) {
+      got <- group(signals, made, decim)
+      expect_length(got, length(made$tapers))
+      for (m in seq_along(made$tapers)) {
+        coefs <- convolve(t(signals), made$tapers[[m]], decim)  # trials x f x time
+        unit  <- coefs / Mod(coefs)
+        expect_identical(names(got[[m]]), c("squared", "re", "im"))
+        expect_identical(dim(got[[m]]$squared),
+                         c(3L, length(seq(1L, 600L, by = decim))))
+        expect_lt(max(abs(got[[m]]$squared - colSums(Mod(coefs)^2))), 1e-8)
+        expect_lt(max(abs(got[[m]]$re - colSums(Re(unit)))), 1e-9)
+        expect_lt(max(abs(got[[m]]$im - colSums(Im(unit)))), 1e-9)
+      }
+    }
+  }
+})
+
+test_that(".tfr_group takes one trial, and gives no phase for a flat one", {
+  made <- eeganalysis:::.tfr_wavelets(200, c(5, 23), 5, "morlet", NULL)
+  x    <- matrix(make_trials(1)[1, , ], ncol = 1)
+  got  <- group(x, made, 1)[[1]]
+  coefs <- convolve(t(x), made$tapers[[1]])
+  expect_lt(max(abs(got$squared - colSums(Mod(coefs)^2))), 1e-9)
+  # one trial: the phase is its own angle, so its size is 1
+  expect_lt(max(abs(sqrt(got$re^2 + got$im^2) - 1)), 1e-12)
+  # a flat signal has power 0 and no angle
+  flat <- group(matrix(0, 600, 3), made, 1)[[1]]
+  expect_identical(max(flat$squared), 0)
+  expect_true(all(is.nan(flat$re)) && all(is.nan(flat$im)))
+})
+
+# ============================================================================
+# 55. Epochs against the plain sum
+# ============================================================================
+
+test_that("a single trial left over after a group of 50 is counted", {
+  data <- make_trials(51)[1, , , drop = FALSE]
+  r <- tfr(as_epochs(data, types = rep(1L, 51)), freqs = c(5, 7, 23),
+           n_cycles = 5)
+  coefs <- convolve(t(data[1, , ]), ws3)
+  expect_lt(max(abs(r$power[["1"]][1, , ] - colMeans(Mod(coefs)^2))), 1e-9)
+  expect_lt(max(abs(r$itc[["1"]][1, , ] -
+                      Mod(colMeans(coefs / Mod(coefs))))), 1e-9)
+})
+
+test_that("a flat channel has no multitaper power and no ITC, as with Morlet", {
+  ep <- make_tfr_epochs()
+  ep$data["B", , ] <- 0
+  r <- mtfr(ep, freqs = 10)
+  expect_identical(max(r$power[["2"]]["B", , ]), 0)
+  expect_true(all(is.na(r$itc[["2"]]["B", , ])))
+  expect_false(anyNA(r$itc[["2"]]["A", , ]))
+})
+
+test_that("epochs barely longer than the longest wavelet agree with the plain sum", {
+  set.seed(13)
+  n_tp <- 64
+  data <- array(rnorm(n_tp * 4), c(1, n_tp, 4), dimnames = list("A", NULL, NULL))
+  ep <- structure(list(data = data, channels = "A",
+                       times = (0:(n_tp - 1)) / 200 - 0.1,
+                       events = data.frame(type = rep(1L, 4)),
+                       sampling_rate = 200, channel_types = "eeg",
+                       bads = character(0)),
+                  class = "eeg_epochs")
+  for (method in c("morlet", "multitaper")) {
+    # the longest wavelet is 49 samples (Morlet) or about 60 (multitaper) of 64
+    freqs <- if (method == "morlet") c(20, 30) else c(10, 30)
+    tb    <- if (method == "multitaper") 2 else NULL
+    made  <- eeganalysis:::.tfr_wavelets(200, freqs, 3, method, tb)
+    expect_gt(max(lengths(made$tapers[[1]])), 45)
+    for (decim in c(1, 3)) {
+      r <- eeg_tfr(ep, freqs = freqs, n_cycles = 3, decim = decim,
+                   method = method, time_bandwidth = tb, verbose = FALSE)
+      want <- plain_tfr(data[1, , ], made, decim)
+      expect_lt(max(abs(r$power[["1"]][1, , ] - want$power)), 1e-9)
+      expect_lt(max(abs(r$itc[["1"]][1, , ] - want$itc)), 1e-9)
     }
   }
 })

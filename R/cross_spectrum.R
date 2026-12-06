@@ -9,12 +9,15 @@
 # itself) is the ordinary power spectrum. It is one answer for the whole time
 # stretch, averaged over all trials, so it does not change over time.
 #
-# This module has two methods. The Fourier method takes one Hann-windowed
+# This module has three methods. The Fourier method takes one Hann-windowed
 # Fourier transform of each trial. The multitaper method takes several, each
 # with another Slepian window (taper), and adds their cross-spectra with
 # weights. Both rest on one helper, .xspec_tapered(), that slides any set of
-# windows over the trials. The numbers follow the reference implementation
-# exactly, so they can be compared with it to rounding.
+# windows over the trials. The Morlet method slides a wavelet of each wanted
+# frequency along the trials and averages the products over time
+# (.xspec_morlet()); its frequencies are chosen by the user and need not lie on
+# the steps of a Fourier transform. The numbers follow the reference
+# implementation exactly, so they can be compared with it to rounding.
 #
 # Not to be confused with compute_csd() in R/csd.R: that one is the current
 # source density (the surface Laplacian), a different thing with the same
@@ -76,7 +79,37 @@
 #' the frequencies around it. The product must be at least 0.5, which is a
 #' bandwidth of at least the step between the frequencies.
 #'
-#' \strong{Which frequencies.} Every step of the Fourier transform between
+#' \strong{Method \code{"morlet"}.} The frequencies are not those of a Fourier
+#' transform: you choose them with \code{frequencies}. For each one a complex
+#' Morlet wavelet is made (the one of \code{\link{eeg_tfr}}, but not shifted to
+#' a mean of zero): a wave of that frequency multiplied by a bell curve, so that
+#' it fades in and out. It is slid along each channel of a trial, which gives
+#' one complex value \code{psi} for every time point. The cross-spectrum of two
+#' channels at one frequency is
+#' \code{mean(psi_i * Conj(psi_j)) / sampling_rate}, where the mean runs over
+#' the time points of the stretch and the result is then averaged over the
+#' trials. There is no factor 2 and no window factor: a wavelet is scaled so
+#' that its squared values add up to 2, which does the same, so white noise
+#' gives the same power as with the other two methods. The mean of a trial is
+#' not removed, so a constant offset or a slow drift reaches the result, most
+#' strongly near the ends of the trial where the wavelet lies partly over empty
+#' space. Correct the baseline of the epochs or high-pass the recording first.
+#'
+#' How wide a wavelet is, is set by \code{n_cycles}: its bell is
+#' \code{n_cycles / (2 * pi * frequency)} seconds wide (one standard deviation)
+#' and the wavelet reaches 5 bell widths to each side. More cycles tell
+#' neighbouring frequencies apart better and neighbouring moments apart worse.
+#' With \code{tmin} or \code{tmax} the wavelets use the data just outside the
+#' stretch too, as far as half of the longest wavelet on each side, and only
+#' the stretch itself is averaged. The reference implementation finds that
+#' length from the wavelet of the lowest frequency, and so does this function.
+#' It is the longest one unless \code{n_cycles} grows faster than the
+#' frequency. A wavelet that is longer than the data it is slid along is
+#' allowed, with a warning: part of it then lies over empty space and the
+#' values near the ends are less reliable.
+#'
+#' \strong{Which frequencies (Fourier and multitaper).} Every step of the
+#' Fourier transform between
 #' \code{fmin} and \code{fmax}. The step is the sampling rate divided by
 #' \code{n_fft}. With the default \code{n_fft} (the number of time points of
 #' the stretch) it is 1 divided by the length of the stretch in seconds:
@@ -93,7 +126,8 @@
 #'
 #' \strong{Missing values.} A trial with a missing value (\code{NA}) in the
 #' stretch that is used is left out of the average, with a warning, for all
-#' channels. If no trial is left, the function stops.
+#' channels. With the Morlet method the data that the wavelets use around the
+#' stretch count too. If no trial is left, the function stops.
 #'
 #' \strong{Slow drifts.} A slow drift in the data adds power that is not a
 #' rhythm. The function warns when the epochs were not baseline corrected and
@@ -104,12 +138,14 @@
 #' channels and 128 frequencies are 134 MB.
 #'
 #' @param input_obj Epochs, class \code{'eeg_epochs'}, with the data loaded.
-#' @param method \code{"fourier"} (the default, one Hann window) or
-#'   \code{"multitaper"} (several Slepian windows).
+#' @param method \code{"fourier"} (the default, one Hann window),
+#'   \code{"multitaper"} (several Slepian windows) or \code{"morlet"} (Morlet
+#'   wavelets, at frequencies that you choose).
 #' @param fmin,fmax Numeric. The lowest and the highest frequency of the result,
 #'   in Hz. Defaults: 0 and \code{Inf} (up to half the sampling rate). The zero
 #'   frequency is never part of the result. \code{fmax} must be larger than
-#'   \code{fmin}.
+#'   \code{fmin}. Not for \code{method = "morlet"}, where the frequencies are
+#'   given with \code{frequencies}: giving them there is an error.
 #' @param tmin,tmax Numeric or \code{NULL}. The start and the end of the time
 #'   stretch to use, in seconds, on the time axis of the epochs. A time point
 #'   exactly at \code{tmax} is part of the stretch. \code{NULL} (the default)
@@ -117,18 +153,28 @@
 #'   apart.
 #' @param n_fft A whole number or \code{NULL}. The length of the Fourier
 #'   transform. The default (\code{NULL}) is the number of time points of the
-#'   stretch. It cannot be smaller than that.
+#'   stretch. It cannot be smaller than that. Not for \code{method =
+#'   "morlet"}: giving it there is an error.
 #' @param bandwidth Numeric or \code{NULL}. Only for \code{method =
 #'   "multitaper"}. The width of the frequency band of the tapers, in Hz. The
 #'   default (\code{NULL}) is a time-bandwidth product of 4. It must be at
 #'   least the sampling rate divided by the number of time points of the
-#'   stretch (a product of 0.5). Giving it with \code{method = "fourier"} is an
-#'   error.
+#'   stretch (a product of 0.5). Giving it with \code{method = "fourier"} or
+#'   \code{"morlet"} is an error.
 #' @param low_bias Logical. Only for \code{method = "multitaper"}. If
 #'   \code{TRUE} (the default), tapers with a concentration ratio of 0.9 or
 #'   less are left out. If \code{FALSE}, all tapers are used, each weighted by
-#'   its ratio. Giving it with \code{method = "fourier"} is an error, even
-#'   with its default value.
+#'   its ratio. Giving it with \code{method = "fourier"} or \code{"morlet"} is
+#'   an error, even with its default value.
+#' @param frequencies Numeric vector or \code{NULL}. Only for \code{method =
+#'   "morlet"}, where it is required: the frequencies to compute the
+#'   cross-spectral density for, in Hz, each above 0 and at most half the
+#'   sampling rate. They can be any numbers, in any order; the result keeps
+#'   their order. Giving it with another method is an error.
+#' @param n_cycles Numeric. Only for \code{method = "morlet"}. How many cycles
+#'   wide each wavelet is, counted in cycles of its own frequency: one number for
+#'   all frequencies or one number for each. Default 7. Giving it with another
+#'   method is an error, even with its default value.
 #' @param channels Which channels to use: channel names, channel types
 #'   (\code{"eeg"}, \code{"eog"}, ..., or \code{"all"}) or row numbers. The
 #'   default is \code{"eeg"}.
@@ -146,8 +192,9 @@
 #'   \item{frequencies}{The frequencies of the third dimension, in Hz.}
 #'   \item{channels}{Channel names.}
 #'   \item{channel_types}{Channel types of those channels.}
-#'   \item{method}{\code{"fourier"} or \code{"multitaper"}.}
-#'   \item{n_fft}{The length of the Fourier transform.}
+#'   \item{method}{\code{"fourier"}, \code{"multitaper"} or \code{"morlet"}.}
+#'   \item{n_fft}{The length of the Fourier transform. Not there for the Morlet
+#'     method.}
 #'   \item{tmin, tmax}{The first and the last time point of the stretch used,
 #'     in seconds.}
 #'   \item{n_times}{The number of time points of the stretch.}
@@ -157,6 +204,8 @@
 #'   \item{n_tapers, time_bandwidth, bandwidth}{Only for the multitaper method:
 #'     the number of tapers used, the time-bandwidth product and the
 #'     bandwidth in Hz.}
+#'   \item{n_cycles}{Only for the Morlet method: the number of cycles of each
+#'     frequency, one number for each, in the order of \code{frequencies}.}
 #' }
 #'
 #' @examples
@@ -182,23 +231,31 @@
 #'   # 1 s; here a narrower band of 4 Hz
 #'   cs <- eeg_cross_spectrum(epochs, method = "multitaper", bandwidth = 4)
 #'   cs$n_tapers                       # how many tapers were used
+#'
+#'   # The Morlet method: you choose the frequencies, here 6, 10 and 20 Hz,
+#'   # with wavelets of 5 cycles
+#'   cs <- eeg_cross_spectrum(epochs, method = "morlet",
+#'                            frequencies = c(6, 10, 20), n_cycles = 5)
+#'   cs$frequencies
 #' }
 #'
 #' @seealso \code{\link{eeg_psd_welch}}, \code{\link{eeg_multitaper}},
 #'   \code{\link{eeg_tfr}}, \code{\link{epoch_eeg}}
 #' @export
 eeg_cross_spectrum <- function(input_obj,
-                               method    = c("fourier", "multitaper"),
-                               fmin      = 0,
-                               fmax      = Inf,
-                               tmin      = NULL,
-                               tmax      = NULL,
-                               n_fft     = NULL,
-                               bandwidth = NULL,
-                               low_bias  = TRUE,
-                               channels  = "eeg",
-                               exclude   = character(0),
-                               verbose   = TRUE) {
+                               method      = c("fourier", "multitaper", "morlet"),
+                               fmin        = 0,
+                               fmax        = Inf,
+                               tmin        = NULL,
+                               tmax        = NULL,
+                               n_fft       = NULL,
+                               bandwidth   = NULL,
+                               low_bias    = TRUE,
+                               frequencies = NULL,
+                               n_cycles    = 7,
+                               channels    = "eeg",
+                               exclude     = character(0),
+                               verbose     = TRUE) {
   # ---- input checks ----
   method      <- match.arg(method)
   input_class <- class(input_obj)[1L]
@@ -230,8 +287,8 @@ eeg_cross_spectrum <- function(input_obj,
   if (!is.logical(verbose) || length(verbose) != 1L || is.na(verbose)) {
     stop("verbose must be TRUE or FALSE.", call. = FALSE)
   }
-  # the arguments of one method are an error with the other, not ignored
-  if (method == "fourier") {
+  # the arguments of one method are an error with another, not ignored
+  if (method != "multitaper") {
     if (!is.null(bandwidth)) {
       stop("'bandwidth' is only used with method = \"multitaper\".",
            call. = FALSE)
@@ -247,6 +304,25 @@ eeg_cross_spectrum <- function(input_obj,
     if (!is.null(bandwidth) && (!is.numeric(bandwidth) ||
         length(bandwidth) != 1L || !is.finite(bandwidth))) {
       stop("bandwidth must be a single number (Hz) or NULL.", call. = FALSE)
+    }
+  }
+  if (method == "morlet") {
+    # the frequencies come from 'frequencies', not from a Fourier transform
+    if (!missing(fmin) || !missing(fmax)) {
+      stop("'fmin' and 'fmax' are not used with method = \"morlet\": give the ",
+           "frequencies with 'frequencies'.", call. = FALSE)
+    }
+    if (!is.null(n_fft)) {
+      stop("'n_fft' is only used with method = \"fourier\" or ",
+           "\"multitaper\".", call. = FALSE)
+    }
+  } else {
+    if (!is.null(frequencies)) {
+      stop("'frequencies' is only used with method = \"morlet\".",
+           call. = FALSE)
+    }
+    if (!missing(n_cycles)) {
+      stop("'n_cycles' is only used with method = \"morlet\".", call. = FALSE)
     }
   }
 
@@ -266,25 +342,43 @@ eeg_cross_spectrum <- function(input_obj,
     stop("The time stretch holds ", n_t, " time point",
          if (n_t != 1L) "s", ". At least 2 are needed.", call. = FALSE)
   }
-  if (is.null(n_fft)) n_fft <- n_t
-  if (!is.numeric(n_fft) || length(n_fft) != 1L || !is.finite(n_fft) ||
-      n_fft != round(n_fft)) {
-    stop("n_fft must be a whole number.", call. = FALSE)
+  # ---- the frequencies, and the tapers or wavelets that go with them ----
+  fr <- mt <- ml <- NULL
+  if (method == "morlet") {
+    ml <- .xspec_morlet_args(frequencies, n_cycles, sr)
+  } else {
+    if (is.null(n_fft)) n_fft <- n_t
+    if (!is.numeric(n_fft) || length(n_fft) != 1L || !is.finite(n_fft) ||
+        n_fft != round(n_fft)) {
+      stop("n_fft must be a whole number.", call. = FALSE)
+    }
+    if (n_fft < n_t) {
+      stop("n_fft (", n_fft, ") is smaller than the number of time points of ",
+           "the stretch (", n_t, "). A shorter transform would cut off the ",
+           "end of every trial. Use n_fft = ", n_t, " or more, or a shorter ",
+           "stretch with tmin and tmax.", call. = FALSE)
+    }
+    n_fft <- as.integer(n_fft)
+    fr <- .xspec_frequencies(n_fft, sr, fmin, fmax)
+    if (method == "multitaper") mt <- .xspec_tapers(n_t, sr, bandwidth, low_bias)
   }
-  if (n_fft < n_t) {
-    stop("n_fft (", n_fft, ") is smaller than the number of time points of ",
-         "the stretch (", n_t, "). A shorter transform would cut off the ",
-         "end of every trial. Use n_fft = ", n_t, " or more, or a shorter ",
-         "stretch with tmin and tmax.", call. = FALSE)
+
+  # ---- the rows of the epochs that are used ----
+  # Fourier and multitaper use the stretch. The wavelets of the Morlet method
+  # also use the data around it, so that they have signal on both sides.
+  rows <- use_t
+  if (method == "morlet") {
+    wave_length <- length(ml$wavelets[[which.min(ml$frequencies)]]) %/% 2L
+    rows        <- .xspec_morlet_rows(times, tmin, tmax, wave_length, use_t)
+    longest     <- max(lengths(ml$wavelets))
+    if (longest > length(rows)) {
+      warning("At least one of the wavelets (", longest, " samples) is longer ",
+              "than the data it is slid along (", length(rows), " samples). ",
+              "Part of it lies over empty space, so the values near the ends ",
+              "are less reliable. Use a longer stretch, higher frequencies or ",
+              "fewer cycles.", call. = FALSE)
+    }
   }
-  n_fft <- as.integer(n_fft)
-
-  # ---- the frequencies ----
-  fr <- .xspec_frequencies(n_fft, sr, fmin, fmax)
-
-  # ---- the tapers (multitaper only) ----
-  mt <- NULL
-  if (method == "multitaper") mt <- .xspec_tapers(n_t, sr, bandwidth, low_bias)
 
   # ---- slow drifts (the reference warns the same way) ----
   .xspec_warn_unfiltered(input_obj)
@@ -292,50 +386,57 @@ eeg_cross_spectrum <- function(input_obj,
   # ---- which channels ----
   input_obj <- .select_spectrum_channels(input_obj, channels, exclude,
                                          "eeg_cross_spectrum", verbose)
-  x <- input_obj$data[, use_t, , drop = FALSE]
+  x <- input_obj$data[, rows, , drop = FALSE]
   storage.mode(x) <- "double"
 
   # ---- trials with missing values ----
   has_na <- apply(x, 3L, anyNA)
   if (any(has_na)) {
+    where <- if (method == "morlet") {
+      "the time stretch that is used and the data around it that the wavelets use"
+    } else {
+      "the time stretch that is used"
+    }
     if (all(has_na)) {
-      stop("Every trial holds a missing value in the time stretch that is ",
-           "used.", call. = FALSE)
+      stop("Every trial holds a missing value in ", where, ".", call. = FALSE)
     }
     warning("eeg_cross_spectrum(): ", sum(has_na), " of ", length(has_na),
-            " trials hold a missing value in the time stretch that is used ",
-            "and are left out of the average.", call. = FALSE)
+            " trials hold a missing value in ", where, " and are left out of ",
+            "the average.", call. = FALSE)
     x <- x[, , !has_na, drop = FALSE]
   }
 
   # ---- the cross-spectral density ----
   csd <- if (method == "fourier") {
     .xspec_fourier(x, sr, n_fft, fr$bins)
-  } else {
+  } else if (method == "multitaper") {
     .xspec_multitaper(x, sr, n_fft, fr$bins, mt$tapers, mt$weights)
+  } else {
+    .xspec_morlet(x, use_t - rows[1L] + 1L, sr, ml$wavelets)
   }
   chan_names <- input_obj$channels
   dimnames(csd) <- list(chan_names, chan_names, NULL)
 
-  out <- list(
-    csd           = csd,
-    frequencies   = fr$freqs,
-    channels      = chan_names,
-    channel_types = input_obj$channel_types,
-    method        = method,
-    n_fft         = n_fft,
-    tmin          = times[use_t[1L]],
-    tmax          = times[use_t[n_t]],
-    n_times       = n_t,
-    n_epochs      = dim(x)[3L],
-    sampling_rate = sr,
-    units         = "uV^2/Hz"
+  out <- c(
+    list(csd           = csd,
+         frequencies   = if (method == "morlet") ml$frequencies else fr$freqs,
+         channels      = chan_names,
+         channel_types = input_obj$channel_types,
+         method        = method),
+    if (method != "morlet") list(n_fft = n_fft),    # a wavelet has no transform length
+    list(tmin          = times[use_t[1L]],
+         tmax          = times[use_t[n_t]],
+         n_times       = n_t,
+         n_epochs      = dim(x)[3L],
+         sampling_rate = sr,
+         units         = "uV^2/Hz")
   )
   if (method == "multitaper") {
     out$n_tapers       <- ncol(mt$tapers)
     out$time_bandwidth <- mt$half_nbw
     out$bandwidth      <- mt$bandwidth
   }
+  if (method == "morlet") out$n_cycles <- ml$n_cycles
   structure(out, class = "eeg_cross_spectrum")
 }
 
@@ -537,6 +638,120 @@ eeg_cross_spectrum <- function(input_obj,
 }
 
 
+# ----------------------------------------------------------------------------
+# The checks on 'frequencies' and 'n_cycles' of the Morlet method, and the
+# wavelets that go with them. A frequency above half the sampling rate is an
+# error (the reference accepts it, but a wave of that frequency cannot be told
+# from a slower one), like in eeg_tfr(). The wavelets are not shifted to a mean
+# of zero, as in the reference. Returns the frequencies, one number of cycles
+# for each of them, and the wavelets.
+# ----------------------------------------------------------------------------
+.xspec_morlet_args <- function(frequencies, n_cycles, sr) {
+  if (is.null(frequencies)) {
+    stop("method = \"morlet\" needs 'frequencies': the frequencies to compute ",
+         "the cross-spectral density for, in Hz.", call. = FALSE)
+  }
+  if (!is.numeric(frequencies) || length(frequencies) == 0L ||
+      !all(is.finite(frequencies)) || any(frequencies <= 0)) {
+    stop("frequencies must be numbers above 0 (Hz).", call. = FALSE)
+  }
+  if (any(frequencies > sr / 2)) {
+    stop("frequencies must not go above half the sampling rate (", sr / 2,
+         " Hz). Got ", max(frequencies), " Hz.", call. = FALSE)
+  }
+  if (!is.numeric(n_cycles) || !all(is.finite(n_cycles)) ||
+      any(n_cycles <= 0) || !(length(n_cycles) %in% c(1L, length(frequencies)))) {
+    stop("n_cycles must be one number above 0, or one number for each ",
+         "frequency.", call. = FALSE)
+  }
+  n_cycles <- rep_len(n_cycles, length(frequencies))
+  list(frequencies = frequencies,
+       n_cycles    = n_cycles,
+       wavelets    = .morlet_wavelets(sr, frequencies, n_cycles,
+                                      zero_mean = FALSE))
+}
+
+
+# ----------------------------------------------------------------------------
+# The rows of the epochs that the Morlet method slides its wavelets along: the
+# stretch and 'wave_length' (half the length of the wavelet of the lowest
+# frequency) more on each side, cut off at the ends of the epoch. They are found
+# exactly as the reference finds them, with two consequences:
+#   - the margin on the right is wave_length rows counted from the first time
+#     point that is not before tmax (no rounding margin of 1e-10 s here). When
+#     tmax lies exactly on a time point, that is one row less than the wavelet
+#     needs, so the last value of the stretch is made without the last sample of
+#     its wavelet (a difference of about 1e-7 of the result);
+#   - the wavelet of the lowest frequency is the longest one only if 'n_cycles'
+#     does not grow faster than the frequency. If it does, the margin is shorter
+#     than the longest wavelet needs (1 percent of the result in the setup of
+#     the tests, 10 and 40 Hz with 2 and 30 cycles).
+# 'use_t' (the rows of the stretch) are always inside the result.
+# ----------------------------------------------------------------------------
+.xspec_morlet_rows <- function(times, tmin, tmax, wave_length, use_t) {
+  n     <- length(times)
+  first <- if (is.null(tmin)) 1L else max(0L, sum(times < tmin) - wave_length) + 1L
+  last  <- if (is.null(tmax)) n else min(n, sum(times < tmax) + wave_length)
+  min(first, use_t[1L]):max(last, use_t[length(use_t)])
+}
+
+
+# ----------------------------------------------------------------------------
+# The Morlet cross-spectral density: for each wavelet the average over trials
+# and over the time points of the stretch of psi_i * Conj(psi_j) / sr, where
+# psi are the values of the wavelet slid along the data.
+#   x         channels x rows x trials (numbers, no NA): the stretch and the
+#             data around it (see .xspec_morlet_rows())
+#   rel       which of those rows make up the stretch
+#   wavelets  a list of complex wavelets, one for each frequency
+# Each wavelet is slid along every channel with the Fourier transform. The
+# transform is as long as the rows plus half the longest wavelet (and at least
+# as long as the wavelet): the end of the full convolution then wraps round only
+# onto values that are not kept, so the kept values are those of a full
+# convolution, to rounding (see .conv_size()). A wavelet may be longer than the
+# rows; the part that lies outside counts as zeros, as in the reference.
+# The sum over time and trials of psi_i * Conj(psi_j) is one product of a
+# (time points x trials) by channels matrix with its own conjugate.
+# The trials are done in blocks of about 'max_values' Fourier values, so that
+# the values of all trials never sit in memory at once. Returns a complex array
+# channels x channels x wavelets.
+# ----------------------------------------------------------------------------
+.xspec_morlet <- function(x, rel, sr, wavelets, max_values = 2e6) {
+  n_ch <- dim(x)[1L]
+  n_s  <- dim(x)[2L]
+  n_ep <- dim(x)[3L]
+  n_f  <- length(wavelets)
+
+  lens    <- lengths(wavelets)
+  # the part of a full convolution that lines up with the signal starts here
+  offsets <- (lens - 1L) %/% 2L
+  n_fft   <- stats::nextn(max(n_s + max(lens) %/% 2L, max(lens)))
+  # transform of each wavelet, already divided by n_fft (the inverse transform
+  # of R leaves that division to the user)
+  W <- vapply(wavelets, function(w) {
+    stats::fft(c(w, numeric(n_fft - length(w)))) / n_fft
+  }, complex(n_fft))
+
+  out   <- array(0 + 0i, dim = c(n_ch, n_ch, n_f))
+  block <- max(1L, floor(max_values / (n_fft * n_ch)))
+  for (start in seq(1L, n_ep, by = block)) {
+    ep <- start:min(start + block - 1L, n_ep)
+    # one column for each channel and trial, time down the rows; the trials of
+    # a channel sit side by side
+    mat <- matrix(aperm(x[, , ep, drop = FALSE], c(2L, 3L, 1L)), nrow = n_s)
+    ft  <- stats::mvfft(rbind(mat, matrix(0, n_fft - n_s, ncol(mat))))
+    for (k in seq_len(n_f)) {
+      vals <- stats::mvfft(ft * W[, k], inverse = TRUE)[offsets[k] + rel, ,
+                                                         drop = FALSE]
+      # (time points x trials) by channels
+      dim(vals) <- c(length(rel) * length(ep), n_ch)
+      out[, , k] <- out[, , k] + crossprod(vals, Conj(vals))
+    }
+  }
+  out / (length(rel) * n_ep * sr)
+}
+
+
 #' Print Method for eeg_cross_spectrum Objects
 #'
 #' Prints a short summary of a cross-spectral density, as made by
@@ -566,7 +781,12 @@ print.eeg_cross_spectrum <- function(x, ...) {
       "\n")
   cat("Time stretch:      ", x$n_times, "time points",
       paste0("(", from_to(c(x$tmin, x$tmax)), " s)"), "\n")
-  cat("Fourier length:    ", x$n_fft, "\n")
+  if (!is.null(x$n_fft)) {                          # not for Morlet
+    cat("Fourier length:    ", x$n_fft, "\n")
+  }
+  if (!is.null(x$n_cycles)) {                       # Morlet only
+    cat("Wavelet cycles:    ", from_to(x$n_cycles), "\n")
+  }
   if (!is.null(x$n_tapers)) {                       # multitaper only
     cat("Tapers:            ", x$n_tapers,
         paste0("(time-bandwidth ", signif(x$time_bandwidth, 4),

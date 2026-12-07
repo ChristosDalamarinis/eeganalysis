@@ -74,7 +74,9 @@ pictures when there are 20 channels or fewer.
   epochs <- epoch_eeg(eeg, events = 1, tmin = -0.2, tmax = 1)
   cs <- eeg_cross_spectrum(epochs)
 
-  plot(cs)                          # a panel for every frequency
+  # A panel for every frequency: here only 8 to 12 Hz, 5 panels. All the
+  # frequencies of cs are too many panels for an ordinary figure
+  plot(eeg_cross_spectrum(epochs, fmin = 8, fmax = 12))
   bands <- eeg_cross_spectrum_mean(cs, fmin = c(4, 8, 13),
                                    fmax = c(7, 12, 30))
   plot(bands, mode = "coh")         # three panels

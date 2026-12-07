@@ -224,7 +224,7 @@ channels and 128 frequencies are 134 MB.
   cs$frequencies[1:3]               # sampling rate / number of time points
 
   # How much Cz and Pz share the 10 Hz rhythm (0 to 1), and who is ahead
-  k  <- which(cs$frequencies == 10)
+  k  <- which.min(abs(cs$frequencies - 10))        # nearest to 10 Hz
   S  <- cs$csd[c("Cz", "Pz"), c("Cz", "Pz"), k]
   Mod(S[1, 2]) / sqrt(Re(S[1, 1]) * Re(S[2, 2]))   # coherence
   Arg(S[1, 2]) * 180 / pi                         # degrees, > 0: Cz ahead
@@ -245,9 +245,9 @@ channels and 128 frequencies are 134 MB.
   cs$n_tapers                       # how many tapers were used
 
   # The Morlet method: you choose the frequencies, here 6, 10 and 20 Hz,
-  # with wavelets of 5 cycles
+  # with wavelets of 3 cycles, short enough for epochs of 1.2 s
   cs <- eeg_cross_spectrum(epochs, method = "morlet",
-                           frequencies = c(6, 10, 20), n_cycles = 5)
+                           frequencies = c(6, 10, 20), n_cycles = 3)
   cs$frequencies
 }
 

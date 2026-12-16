@@ -425,6 +425,7 @@ eeg_cross_spectrum <- function(input_obj,
   } else {
     .xspec_morlet(x, use_t - rows[1L] + 1L, sr, ml$wavelets)
   }
+  csd <- .xspec_real_diagonal(csd)
   chan_names <- input_obj$channels
   dimnames(csd) <- list(chan_names, chan_names, NULL)
 
@@ -449,6 +450,24 @@ eeg_cross_spectrum <- function(input_obj,
   }
   if (method == "morlet") out$n_cycles <- ml$n_cycles
   structure(out, class = "eeg_cross_spectrum")
+}
+
+
+# ----------------------------------------------------------------------------
+# The diagonal of the result (a channel with itself) is the power of the
+# channel, a real number. The matrix product that makes it gives it an
+# imaginary part of exactly 0 on some computers and of about 5e-17 of the power
+# on others (those that multiply and add in one step, as the Apple M chips do).
+# Here the imaginary part is set to 0, so that the diagonal is real everywhere,
+# its angle is 0 and a mean of it stays real. The other pairs are not touched.
+# ----------------------------------------------------------------------------
+.xspec_real_diagonal <- function(csd) {
+  n_ch <- dim(csd)[1L]
+  n_f  <- dim(csd)[3L]
+  at   <- cbind(rep(seq_len(n_ch), n_f), rep(seq_len(n_ch), n_f),
+                rep(seq_len(n_f), each = n_ch))
+  csd[at] <- Re(csd[at])
+  csd
 }
 
 

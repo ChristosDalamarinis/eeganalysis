@@ -10,13 +10,15 @@
 # answer for the whole time stretch, averaged over all trials.
 #
 # This file tests the Fourier method (suites 1 to 11), the multitaper method
-# (suites 12 to 14) and the Morlet method (suites 15 to 17). The helpers
+# (suites 12 to 14) and the Morlet method (suites 15 to 17); suite 18 is about
+# the diagonal of every result. The helpers
 # .xspec_stretch(), .xspec_frequencies(), .xspec_warn_unfiltered(),
 # .xspec_tapers(), .xspec_tapered(), .xspec_morlet_args() and
 # .xspec_morlet_rows() do the work and are tested through
 # eeg_cross_spectrum(), except .xspec_fourier(), .xspec_multitaper() and
 # .xspec_morlet(), whose block size is also tested directly, and
-# .xspec_morlet_rows(), which is also tested on its own.
+# .xspec_morlet_rows(), which is also tested on its own, and
+# .xspec_real_diagonal(), which is also tested on its own.
 #
 # Functions tested:
 #   1. eeg_cross_spectrum()
@@ -40,6 +42,7 @@
 #  15. Morlet: reference numbers
 #  16. Morlet: known answers and the same answer in another way
 #  17. Morlet: the arguments, the result, and what it shares with the others
+#  18. The diagonal is real, on every computer
 # ============================================================================
 
 # ----------------------------------------------------------------------------
@@ -1742,4 +1745,118 @@ test_that("morlet: it works on what epoch_eeg() gives", {
                                         verbose = FALSE))
   expect_identical(s$n_times, 201L)
   expect_equal(c(s$tmin, s$tmax), c(-0.2, 0.8))
+})
+
+# ============================================================================
+# 18. The diagonal is real, on every computer
+# ============================================================================
+#
+# The matrix product that makes the diagonal (a channel with itself) gives it
+# an imaginary part of exactly 0 on some computers and of about 5e-17 of the
+# power on others: those that multiply and add in one step, as the Apple M chips
+# do. A computer without that step cannot show the difference, so these tests
+# put such noise into the product themselves (noisy_product()): 5e-17 of the
+# power, of either sign, and the same noise for the same value, as the real
+# noise is. The first test is true on the computer that runs it.
+
+noisy_product <- function(f) {
+  force(f)
+  function(...) {
+    a  <- f(...)
+    n  <- dim(a)[1L]
+    nf <- dim(a)[3L]
+    at <- cbind(rep(seq_len(n), nf), rep(seq_len(n), nf),
+                rep(seq_len(nf), each = n))
+    a[at] <- a[at] + 1i * sign(sin(1e9 * Re(a[at]))) * 5e-17 * Re(a[at])
+    a
+  }
+}
+
+# The three methods, each a call on the same trials
+diag_calls <- list(
+  fourier    = function() cs(cs_epochs(lead_data(), sr = 64)),
+  multitaper = function() cs(cs_epochs(lead_data(), sr = 64),
+                             method = "multitaper"),
+  morlet     = function() cs(cs_epochs(lead_data(), sr = 64),
+                             method = "morlet", frequencies = c(8, 10, 12),
+                             n_cycles = 3)
+)
+
+# TRUE when every diagonal value of every frequency has an imaginary part of 0
+diag_is_real <- function(r) {
+  all(vapply(seq_along(r$frequencies),
+             function(f) all(Im(diag(r$csd[, , f])) == 0), TRUE))
+}
+
+test_that("the diagonal of every method has an imaginary part of exactly 0", {
+  for (m in names(diag_calls)) {
+    r <- diag_calls[[m]]()
+    expect_true(diag_is_real(r), info = m)
+    expect_true(all(Re(diag(r$csd[, , 1])) > 0), info = m)     # it is power
+  }
+})
+
+test_that("the noise that the tests put into the product is really there", {
+  a <- noisy_product(function() array(complex(real = c(4, 1, 1, 9)),
+                                      dim = c(2, 2, 1)))()
+  expect_true(all(Im(diag(a[, , 1])) != 0))
+  expect_lt(max(abs(Im(diag(a[, , 1])))), 5e-16)
+  expect_identical(a[1, 2, 1], 1 + 0i)            # the other pairs are clean
+  expect_identical(a[2, 1, 1], 1 + 0i)
+})
+
+test_that("Fourier: noise in the product does not reach the diagonal", {
+  clean <- diag_calls$fourier()
+  testthat::local_mocked_bindings(
+    .xspec_fourier = noisy_product(.xspec_fourier), .package = "eeganalysis")
+  noisy <- diag_calls$fourier()
+  expect_true(diag_is_real(noisy))
+  expect_identical(noisy$csd, clean$csd)          # and nothing else changed
+  # what is made from it stays clean as well
+  co <- eeg_coherence(noisy)
+  for (i in 1:3) expect_true(all(co$phase_lag[i, i, ] == 0))
+  mn <- eeg_cross_spectrum_mean(noisy, fmin = 8, fmax = 12)
+  expect_true(diag_is_real(mn))
+})
+
+test_that("multitaper: noise in the product does not reach the diagonal", {
+  clean <- diag_calls$multitaper()
+  testthat::local_mocked_bindings(
+    .xspec_multitaper = noisy_product(.xspec_multitaper),
+    .package = "eeganalysis")
+  noisy <- diag_calls$multitaper()
+  expect_true(diag_is_real(noisy))
+  expect_identical(noisy$csd, clean$csd)
+})
+
+test_that("morlet: noise in the product does not reach the diagonal", {
+  clean <- diag_calls$morlet()
+  testthat::local_mocked_bindings(
+    .xspec_morlet = noisy_product(.xspec_morlet), .package = "eeganalysis")
+  noisy <- diag_calls$morlet()
+  expect_true(diag_is_real(noisy))
+  expect_identical(noisy$csd, clean$csd)
+})
+
+test_that(".xspec_real_diagonal() zeroes the imaginary part of the diagonal and nothing else", {
+  set.seed(1)
+  a <- array(complex(real = rnorm(54), imaginary = rnorm(54)),
+             dim = c(3, 3, 6),    # 6 is a multiple of 3: with 4 frequencies a
+                                  # mix-up of channels and frequencies hides
+             dimnames = list(c("A", "B", "C"), c("A", "B", "C"), NULL))
+  r <- .xspec_real_diagonal(a)
+  expect_identical(dim(r), dim(a))
+  expect_identical(dimnames(r), dimnames(a))
+  off <- row(a[, , 1]) != col(a[, , 1])
+  for (f in 1:6) {
+    expect_identical(unname(Im(diag(r[, , f]))), rep(0, 3))
+    expect_identical(Re(diag(r[, , f])), Re(diag(a[, , f])))
+    expect_identical(r[, , f][off], a[, , f][off])
+  }
+  expect_identical(.xspec_real_diagonal(array(1 + 2i, dim = c(1, 1, 1))),
+                   array(1 + 0i, dim = c(1, 1, 1)))
+  two <- .xspec_real_diagonal(array(c(1 + 2i, 3 + 4i, 5 + 6i, 7 + 8i),
+                                    dim = c(2, 2, 1)))
+  expect_identical(two[, , 1],
+                   matrix(c(1 + 0i, 3 + 4i, 5 + 6i, 7 + 0i), 2, 2))
 })

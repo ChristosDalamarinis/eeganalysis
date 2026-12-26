@@ -2,8 +2,9 @@
 #                         Test File for stft.R
 # ============================================================================
 #
-# stft.R cuts every channel of a continuous recording into short windows that
-# overlap, fades each window with a sine shape and takes its Fourier transform.
+# stft.R cuts every channel of a continuous recording, of epochs or of averaged
+# data into short windows that overlap, fades each window with a sine shape and
+# takes its Fourier transform.
 # The user calls eeg_stft(). The result is one complex number for each channel,
 # frequency and time step. eeg_istft() goes back from these numbers to the
 # recording.
@@ -32,6 +33,7 @@
 #  11. Back to the signal: known answers and another way
 #  12. Back to the signal: what goes where
 #  13. Back to the signal: input checks and missing values
+#  14. Epochs and averaged data
 # ============================================================================
 
 # ----------------------------------------------------------------------------
@@ -562,13 +564,10 @@ test_that("step must be NULL or one number above 0", {
   }
 })
 
-test_that("only a continuous recording is taken", {
-  ep <- structure(list(data = array(1, c(1, 32, 2))), class = "eeg_epochs")
-  ev <- structure(list(evoked = list()), class = "eeg_evoked")
-  expect_error(eeg_stft(ep, 1), "cannot be used yet")
-  expect_error(eeg_stft(ev, 1), "cannot be used yet")
+test_that("only a recording, epochs or averaged data are taken", {
   expect_error(eeg_stft(matrix(1, 2, 32), 1), "Got: 'matrix'")
   expect_error(eeg_stft(list(), 1), "continuous recording")
+  expect_error(eeg_stft(st(), 1), "Got: 'eeg_stft'")
 })
 
 test_that("verbose must be TRUE or FALSE", {
@@ -651,6 +650,9 @@ test_that("a missing value in a channel that is left out gives no warning", {
   x <- mixed()
   x$data[4, 3] <- NaN
   expect_silent(eeg_stft(x, 1, verbose = FALSE))
+  # one in a used channel is named, although rows before it are left out
+  x$data[3, 3] <- NaN
+  expect_warning(eeg_stft(x, 1, verbose = FALSE), "values in C4\\.")
 })
 
 # ============================================================================
@@ -1004,10 +1006,10 @@ test_that("values that do not fit the recording they carry are refused", {
   expect_error(back(a), "is not in 'stft_obj'")
   b <- s
   b$original$channels <- c("C3", "Fz")
-  expect_error(back(b), "do not fit the recording")
+  expect_error(back(b), "do not fit the data")
   d <- s
   d$original$data <- d$original$data[, -1]
-  expect_error(back(d), "do not fit the recording")
+  expect_error(back(d), "do not fit the data")
 })
 
 test_that("two channels of the same name are refused", {
@@ -1028,4 +1030,213 @@ test_that("a missing value spoils the samples of its windows, with a warning", {
   expect_lt(rel_diff(out$data[2, -(5:28)], x$data[2, -(5:28)]), 1e-12)
   expect_false(anyNA(out$data[1, ]))
   expect_lt(rel_diff(out$data[1, ], x$data[1, ]), 1e-12)
+})
+
+# ============================================================================
+# 14. Epochs and averaged data
+#
+# Made by epoch_eeg() and average_epochs() and then given known data: epoch 1
+# is stft_signal(40), epoch 2 twice that and epoch 3 that minus 1. Epochs 1 and
+# 3 belong to condition 1, epoch 2 to condition 2. The epochs start 0.5 s
+# before their event.
+# ============================================================================
+
+stft_epochs <- function() {
+  x <- new_eeg(matrix(0, 2, 2000), c("C3", "C4"), 16)
+  x$events <- data.frame(onset = c(200, 600, 1000),
+                         onset_time = c(200, 600, 1000) / 16,
+                         type = c(1, 2, 1), description = "")
+  invisible(capture.output(
+    ep <- epoch_eeg(x, tmin = -0.5, tmax = 1.9375, baseline = NULL,
+                    verbose = FALSE)))
+  ep$data[, , 1] <- stft_signal(40L)
+  ep$data[, , 2] <- 2 * stft_signal(40L)
+  ep$data[, , 3] <- stft_signal(40L) - 1
+  ep
+}
+
+stft_evoked <- function() average_epochs(stft_epochs(), verbose = FALSE)
+
+test_that("each epoch is transformed on its own, like a recording", {
+  ep <- stft_epochs()
+  r <- st(ep)
+  expect_identical(dim(r$values), c(2L, 9L, 5L, 3L))
+  expect_identical(dimnames(r$values), list(c("C3", "C4"), NULL, NULL, NULL))
+  expect_identical(r$n_times, 40L)
+  for (i in 1:3) {
+    alone <- st(stft_eeg(ep$data[, , i]))
+    expect_identical(unname(r$values[, , , i]), unname(alone$values))
+  }
+  expect_lt(rel_diff(c(r$values[, , , 1]), ref_a$values), 1e-12)
+  expect_lt(rel_diff(c(r$values[, , , 2]), 2 * ref_a$values), 1e-12)
+})
+
+test_that("averaged data has one entry for each condition, under its name", {
+  ev <- stft_evoked()
+  r <- st(ev)
+  expect_identical(dim(r$values), c(2L, 9L, 5L, 2L))
+  expect_identical(dimnames(r$values),
+                   list(c("C3", "C4"), NULL, NULL, c("1", "2")))
+  for (k in c("1", "2")) {
+    alone <- st(stft_eeg(ev$evoked[[k]]))
+    expect_identical(unname(r$values[, , , k]), unname(alone$values))
+  }
+  # condition 2 holds epoch 2 alone
+  expect_lt(rel_diff(c(r$values[, , , "2"]), 2 * ref_a$values), 1e-12)
+})
+
+test_that("the times are those of the epochs, so 0 is the event", {
+  expected <- -0.5 + (0:4 * 8 + 3.5) / 16
+  expect_equal(st(stft_epochs())$times, expected)
+  expect_equal(st(stft_evoked())$times, expected)
+})
+
+test_that("changed values of epochs give the signal of the reference", {
+  s <- st(stft_epochs())
+  s$values <- change_values(s$values)
+  out <- back(s)
+  expect_lt(rel_diff(unname(out$data[, , 1]), back_a), 1e-12)
+  expect_lt(rel_diff(unname(out$data[, , 2]), 2 * back_a), 1e-12)
+})
+
+test_that("epochs and averaged data come back when nothing was changed", {
+  ep <- stft_epochs()
+  y <- back(st(ep, 1, step = 0.25))
+  expect_s3_class(y, "eeg_epochs")
+  expect_identical(dim(y$data), dim(ep$data))
+  expect_lt(rel_diff(y$data, ep$data), 1e-12)
+
+  ev <- stft_evoked()
+  z <- back(st(ev, 1, step = 0.25))
+  expect_s3_class(z, "eeg_evoked")
+  expect_identical(names(z$evoked), c("1", "2"))
+  for (k in c("1", "2")) {
+    expect_lt(rel_diff(z$evoked[[k]], ev$evoked[[k]]), 1e-12)
+  }
+})
+
+test_that("a single epoch keeps its fourth dimension", {
+  one <- stft_epochs()
+  one$data <- one$data[, , 1, drop = FALSE]
+  r <- st(one, channels = "C4")
+  expect_identical(dim(r$values), c(1L, 9L, 5L, 1L))
+  r <- st(one)
+  expect_identical(dim(r$values), c(2L, 9L, 5L, 1L))
+  expect_lt(rel_diff(back(r)$data, one$data), 1e-12)
+})
+
+test_that("in epochs only the chosen channels are rebuilt, the rest is kept", {
+  ep <- stft_epochs()
+  s <- st(ep, channels = "C4")
+  s$values[] <- 0
+  out <- back(s)
+  expect_true(all(out$data[2, , ] == 0))
+  expect_identical(out$data[1, , ], ep$data[1, , ])
+  keep <- setdiff(names(ep), c("data", "preprocessing_history"))
+  expect_identical(out[keep], ep[keep])
+  expect_length(out$preprocessing_history,
+                length(ep$preprocessing_history) + 1L)
+  ep$bads <- "C4"
+  expect_identical(st(ep, exclude = "bads")$channels, "C3")
+})
+
+test_that("in averaged data only the chosen channels are rebuilt", {
+  ev <- stft_evoked()
+  s <- st(ev, channels = "C4")
+  s$values[] <- 0
+  out <- back(s)
+  for (k in c("1", "2")) {
+    expect_true(all(out$evoked[[k]][2, ] == 0))
+    expect_identical(out$evoked[[k]][1, ], ev$evoked[[k]][1, ])
+  }
+  # the standard errors and everything else stay; the history line is new
+  keep <- setdiff(names(ev), "evoked")
+  expect_identical(out[keep], ev[keep])
+  expect_identical(names(out), c(names(ev), "preprocessing_history"))
+  expect_match(out$preprocessing_history[[1L]], "rebuilt 1 channel")
+})
+
+test_that("a change in one epoch or condition leaves the others alone", {
+  ep <- stft_epochs()
+  s <- st(ep)
+  s$values[, , , 2] <- 0
+  out <- back(s)
+  expect_true(all(out$data[, , 2] == 0))
+  expect_lt(rel_diff(out$data[, , c(1, 3)], ep$data[, , c(1, 3)]), 1e-12)
+
+  ev <- stft_evoked()
+  s <- st(ev)
+  s$values[, , , "2"] <- 0
+  out <- back(s)
+  expect_true(all(out$evoked[["2"]] == 0))
+  expect_lt(rel_diff(out$evoked[["1"]], ev$evoked[["1"]]), 1e-12)
+})
+
+test_that("a missing value in one epoch or condition is found", {
+  ep <- stft_epochs()
+  ep$data[2, 20, 2] <- NA                           # sample 19, counted from 0
+  expect_warning(s <- eeg_stft(ep, 1, verbose = FALSE), "values in C4\\.")
+  expect_false(anyNA(s$values[, , , c(1, 3)]))
+  expect_warning(out <- back(s), "values in C4\\.")
+  expect_identical(which(is.na(out$data[2, , 2])), 5:28)
+  expect_false(anyNA(out$data[, , c(1, 3)]))
+
+  ev <- stft_evoked()
+  ev$evoked[["2"]][1, 20] <- NA
+  expect_warning(s <- eeg_stft(ev, 1, verbose = FALSE), "values in C3\\.")
+  expect_warning(out <- back(s), "values in C3\\.")
+  expect_identical(which(is.na(out$evoked[["2"]][1, ])), 5:28)
+  expect_false(anyNA(out$evoked[["1"]]))
+})
+
+test_that("epochs and averaged data that cannot be used are refused", {
+  ep <- stft_epochs()
+  no_data <- ep
+  no_data$data <- NULL
+  expect_error(st(no_data), "Epoch data not loaded")
+  none <- ep
+  none$data <- none$data[, , 0, drop = FALSE]
+  expect_error(st(none), "holds no samples")
+
+  ev <- stft_evoked()
+  broken <- list(list(), unname(ev$evoked),
+                 list(a = ev$evoked[[1L]], b = ev$evoked[[2L]][, -1]),
+                 list(a = 1:40))
+  for (evoked in broken) {
+    ev$evoked <- evoked
+    expect_error(st(ev), "a named list")
+  }
+})
+
+test_that("values of epochs and averaged data keep their four dimensions", {
+  s <- st(stft_epochs())
+  with_values <- function(values) {
+    s$values <- values
+    back(s)
+  }
+  expect_error(with_values(s$values[, , , 1]),
+               "2 x 9 x 5 x 3 \\(channels x frequencies x time steps x epochs\\)")
+  expect_error(with_values(s$values[, , , -1]), "complex array")
+  expect_error(with_values(Mod(s$values)), "complex array")
+  expect_error(with_values(s$values[c(2, 1), , , ]), "in the order eeg_stft")
+  expect_error(with_values(s$values[, -1, , ]),
+               "values\\[, frequencies > 40, , \\] <- 0")
+
+  s <- st(stft_evoked())
+  expect_error(with_values(s$values[, , , c(2, 1)]),
+               "time steps x conditions\\), with the channels and conditions")
+  expect_silent(with_values(unname(s$values)))
+
+  s <- st(stft_epochs())
+  s$original$data <- s$original$data[, -1, ]
+  expect_error(back(s), "do not fit the data")
+})
+
+test_that("the printout names the epochs or the conditions", {
+  out <- capture.output(print(st(stft_epochs())))
+  expect_match(out, "Epochs: +3", all = FALSE)
+  expect_match(out, "2 x 9 x 5 x 3 .*time steps x epochs\\)", all = FALSE)
+  out <- capture.output(print(st(stft_evoked())))
+  expect_match(out, "Conditions: +2 \\(1, 2\\)", all = FALSE)
+  expect_match(out, "2 x 9 x 5 x 2 .*time steps x conditions\\)", all = FALSE)
 })

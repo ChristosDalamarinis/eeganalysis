@@ -49,6 +49,7 @@ Version 0.0.0.9000 — under active development. Currently reads BioSemi `.bdf` 
 | Epoching & visualization | `epoch_eeg()`, `plot_epochs()` | ✅ |
 | Spectral analysis (amplitude, power and phase by FFT; power per Hz by Welch's method or by multitaper; power in the delta, theta, alpha, beta and gamma bands or in bands of your own; continuous, epoched and evoked data; brain channels by default, with `channels` and `exclude` to choose others; "bad" stretches left out of the Welch and multitaper estimates) | `eeg_fft()`, `eeg_psd_welch()`, `eeg_multitaper()`, `eeg_band_power()` | ✅ |
 | Time-frequency analysis (power of each channel at each frequency and each moment, by Morlet wavelets or by multitaper; continuous data, where values that depend on a "bad" stretch are set to `NA`, epochs, with the average power and the inter-trial coherence of each condition, and averaged data, with the power of each condition's average; baseline correction of the power, as a difference, ratio, percent change or z-score; a picture of time against frequency) | `eeg_tfr()`, `eeg_tfr_baseline()`, `plot()` | ✅ |
+| Short-time Fourier transform and back (each channel cut into short overlapping windows, which gives one complex number for each channel, frequency and time step; change some of them, for example set a few frequencies to zero for a few seconds, and turn them back into the signal; continuous, epoched and averaged data) | `eeg_stft()`, `eeg_istft()` | ✅ |
 | Cross-spectral density (for every pair of channels and every frequency, how much the two share that rhythm and which of them is ahead; from epochs, by the Fourier, multitaper or Morlet method; the mean over a band such as 8 to 12 Hz or over several bands; the coherence and the phase lag of each pair; a picture of the matrices, one panel for each frequency or band) | `eeg_cross_spectrum()`, `eeg_cross_spectrum_mean()`, `eeg_coherence()`, `plot()` | ✅ |
 | Hilbert transform (amplitude envelope or phase of each channel; continuous and epoched data) | `apply_hilbert()` | ✅ |
 | Topography & montage | `plot_topography()`, `create_montage()`, `read_custom_montage()` | ✅ |
@@ -141,6 +142,19 @@ plot(tfr_change, channels = 1)                                                  
 
 # The multitaper method instead of Morlet wavelets (do not compare the numbers of the two)
 tfr_mt      <- eeg_tfr(long_epochs, freqs = 4:30, decim = 4, method = "multitaper")
+```
+
+### Change a chosen time and frequency
+
+``` r
+st   <- eeg_stft(eeg_data, window_length = 1)    # short-time Fourier transform: channels x frequencies x time steps
+hz   <- st$frequencies >= 20 & st$frequencies <= 40
+when <- st$times >= 10 & st$times <= 12
+st$values[, hz, when] <- 0                       # 20 to 40 Hz set to zero in the time steps from 10 to 12 s (say a muscle burst); their windows reach a little beyond
+eeg_changed <- eeg_istft(st)                     # a recording again; rows that were not transformed are untouched
+# This is not a filter: to filter a whole recording use eeg_bandpass() or eeg_notch()
+
+st_epochs <- eeg_stft(epochs, window_length = 0.5)   # epochs and averaged data: a fourth dimension, one entry for each epoch or condition
 ```
 
 ### Look at which channels move together
@@ -324,6 +338,11 @@ eeganalysis
 │   │   ├── plot.eeg_tfr()                   ← Picture of a result: time against frequency, the value as a colour
 │   │   └── print.eeg_tfr()                  ← Display time-frequency object nicely
 │   │
+│   ├── stft.R                               ← Short-time Fourier transform and back (continuous, epoched and averaged data)
+│   │   ├── eeg_stft()                       ← One complex number for each channel, frequency and time step
+│   │   ├── eeg_istft()                      ← The signal again from those numbers, changed or not
+│   │   └── print.eeg_stft()                 ← Display short-time Fourier transform object nicely
+│   │
 │   ├── cross_spectrum.R                     ← Cross-spectral density of epochs: how much each pair of channels shares a rhythm, and which is ahead
 │   │   ├── eeg_cross_spectrum()             ← Fourier, multitaper or Morlet method: one complex number for each pair of channels and each frequency
 │   │   └── print.eeg_cross_spectrum()       ← Display cross-spectral density object nicely
@@ -345,7 +364,7 @@ eeganalysis
 │   │
 │   └── imports.R                            ← Centralized @importFrom declarations
 │
-├── man/                                     ← Auto-generated help files (227, one per exported/internal function)
+├── man/                                     ← Auto-generated help files (230, one per exported/internal function)
 │   ├── new_eeg.Rd
 │   ├── read_bdf_native.Rd
 │   ├── find_bad_channels.Rd
@@ -354,7 +373,7 @@ eeganalysis
 │   ├── apply_ica.Rd
 │   └── ...Rd                                ← Remaining help files
 │
-├── tests/testthat/                          ← Unit tests (testthat, one file per module, 52 total)
+├── tests/testthat/                          ← Unit tests (testthat, one file per module, 53 total)
 │   ├── test-read_bdf_native.R
 │   ├── test-ica1.R
 │   ├── test-bad_channels.R

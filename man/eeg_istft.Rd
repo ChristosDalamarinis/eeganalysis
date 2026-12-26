@@ -53,7 +53,8 @@ One line is added to \code{preprocessing_history}.
 \dontrun{
   st <- eeg_stft(eeg, window_length = 1)
 
-  # Set 45 to 55 Hz to zero, only between 10 and 12 seconds
+  # Set 45 to 55 Hz to zero in the time steps from 10 to 12 seconds
+  # (their windows reach a little beyond)
   hz   <- st$frequencies >= 45 & st$frequencies <= 55
   when <- st$times >= 10 & st$times <= 12
   st$values[, hz, when] <- 0

@@ -12,6 +12,9 @@
 # for (change something at a certain time and frequency, then go back to the
 # signal). It is not the tool for reading power over time: eeg_tfr() is.
 #
+# Both take a continuous recording, epochs or averaged data. Every epoch, and
+# every condition of averaged data, is transformed on its own.
+#
 # The window, the rules for its length and step, the way the two ends of the
 # recording are treated and the size of the numbers are those of the reference
 # implementation, so that the two can be compared to rounding.
@@ -21,7 +24,7 @@
 # Status: In development
 # ============================================================================
 
-#' Short-Time Fourier Transform of a Continuous Recording
+#' Short-Time Fourier Transform
 #'
 #' Cuts every channel into short windows that overlap, fades each window with a
 #' sine shape and takes its Fourier transform. The result is one complex number
@@ -49,20 +52,28 @@
 #' steps are made from less data. The time of the last step can lie after the
 #' end of the recording.
 #'
+#' \strong{Epochs and averaged data.} Every epoch, and every condition of
+#' averaged data, is transformed on its own, with zeros at its own two ends, so
+#' no window reaches into the next one. The values then have a fourth
+#' dimension: the epochs, or the conditions under their names. The times are
+#' those of the epochs, so 0 is the event. A window that is long next to an
+#' epoch leaves only a few time steps, most of them near an end.
+#'
 #' \strong{Bad stretches and missing values.} All samples are used, also those
 #' inside stretches marked as bad, because the signal could not be worked out
 #' again without them. A channel with missing or infinite values gives a
 #' warning, and the steps whose window holds such a value have no usable
 #' numbers for that channel.
 #'
-#' \strong{Size.} The result holds channels x frequencies x time steps complex
-#' numbers of 16 bytes each. With the default step that is about twice the size
-#' of the data: 64 channels and 10 minutes at 512 Hz are about 316 MB. The
-#' result also holds the recording itself, which \code{\link{eeg_istft}} needs.
-#' In an R session that takes no extra memory, but a result saved to a file
-#' takes the recording with it.
+#' \strong{Size.} The result holds channels x frequencies x time steps (x epochs
+#' or conditions) complex numbers of 16 bytes each. With the default step that
+#' is about twice the size of the data: 64 channels and 10 minutes at 512 Hz are
+#' about 316 MB. The result also holds the data it was made from, which
+#' \code{\link{eeg_istft}} needs. In an R session that takes no extra memory,
+#' but a result saved to a file takes that data with it.
 #'
-#' @param input_obj A continuous recording, class \code{'eeg'}.
+#' @param input_obj A continuous recording (class \code{'eeg'}), epochs
+#'   (\code{'eeg_epochs'}) or averaged data (\code{'eeg_evoked'}).
 #' @param window_length Numeric. The length of one window in seconds.
 #' @param step Numeric or \code{NULL}. The time from the start of one window to
 #'   the start of the next, in seconds. \code{NULL} (the default) is half of
@@ -78,7 +89,8 @@
 #' @return An object of class \code{'eeg_stft'}, a list with:
 #' \describe{
 #'   \item{values}{Complex array, channels x frequencies x time steps, with the
-#'     channel names as the first dimnames.}
+#'     channel names as the first dimnames. For epochs a fourth dimension holds
+#'     the epochs, for averaged data the conditions, under their names.}
 #'   \item{frequencies}{The frequencies of the second dimension in Hz, from 0
 #'     to half the sampling rate.}
 #'   \item{times}{The time of each step in seconds: the middle of its window.}
@@ -86,9 +98,10 @@
 #'   \item{channel_types}{Channel types of those channels.}
 #'   \item{window_length, step}{The window and the step in seconds.}
 #'   \item{window_samples, step_samples}{The same in samples.}
-#'   \item{n_times}{The number of samples of the recording.}
+#'   \item{n_times}{The number of samples of the recording, or of one epoch or
+#'     average.}
 #'   \item{sampling_rate}{Sampling rate in Hz.}
-#'   \item{original}{The recording the values were made from, all its channels,
+#'   \item{original}{The object the values were made from, all its channels,
 #'     unchanged.}
 #' }
 #'
@@ -103,6 +116,15 @@
 #'
 #'   # A step of a quarter of the window, for all channels
 #'   st <- eeg_stft(eeg, window_length = 1, step = 0.25, channels = "all")
+#'
+#'   # Epochs (the recording needs events): a fourth dimension, one for each
+#'   ep <- epoch_eeg(eeg, tmin = -0.5, tmax = 1.5)
+#'   st <- eeg_stft(ep, window_length = 0.5)
+#'   dim(st$values)
+#'
+#'   # Averaged data: the fourth dimension holds the conditions
+#'   st <- eeg_stft(average_epochs(ep), window_length = 0.5)
+#'   dimnames(st$values)[[4]]
 #' }
 #'
 #' @seealso \code{\link{eeg_istft}}, \code{\link{eeg_tfr}},
@@ -116,13 +138,25 @@ eeg_stft <- function(input_obj,
                      verbose  = TRUE) {
   # ---- input checks ----
   input_class <- class(input_obj)[1L]
-  if (input_class %in% c("eeg_epochs", "eeg_evoked")) {
-    stop("eeg_stft() takes a continuous recording (class 'eeg'). Epochs and ",
-         "averaged data cannot be used yet.", call. = FALSE)
+  if (!input_class %in% c("eeg", "eeg_epochs", "eeg_evoked")) {
+    stop("eeg_stft() takes a continuous recording (class 'eeg'), epochs ",
+         "('eeg_epochs') or averaged data ('eeg_evoked'). Got: '", input_class,
+         "'.", call. = FALSE)
   }
-  if (input_class != "eeg") {
-    stop("eeg_stft() takes a continuous recording (class 'eeg'). Got: '",
-         input_class, "'.", call. = FALSE)
+  if (input_class == "eeg_epochs" &&
+      length(dim(input_obj[["data"]])) != 3L) {
+    stop("Epoch data not loaded. Set preload = TRUE in epoch_eeg().",
+         call. = FALSE)
+  }
+  if (input_class == "eeg_evoked") {
+    # one matrix for each condition, all of the same size
+    shapes <- lapply(input_obj[["evoked"]], dim)
+    if (length(shapes) == 0L || is.null(names(shapes)) ||
+        length(unique(shapes)) != 1L || length(shapes[[1L]]) != 2L) {
+      stop("The averaged data must hold in $evoked a named list with one ",
+           "channels x time points matrix for each condition, all of the same ",
+           "size, as average_epochs() makes it.", call. = FALSE)
+    }
   }
   if (!is.logical(verbose) || length(verbose) != 1L || is.na(verbose)) {
     stop("verbose must be TRUE or FALSE.", call. = FALSE)
@@ -137,25 +171,40 @@ eeg_stft <- function(input_obj,
   # ---- the data ----
   obj <- .select_spectrum_channels(input_obj, channels, exclude, "eeg_stft",
                                    verbose)
-  x    <- obj[["data"]]
-  n_t  <- ncol(x)
+  n_part <- .stft_count(obj)        # 1, or the epochs, or the conditions
+  n_t    <- if (n_part > 0L) ncol(.stft_signal(obj, 1L)) else 0L
   if (n_t == 0L) {
-    stop("eeg_stft(): the recording holds no samples.", call. = FALSE)
+    stop("eeg_stft(): there is nothing to transform, the data holds no ",
+         "samples.", call. = FALSE)
   }
   chan_names <- obj[["channels"]]
-  bad <- which(rowSums(!is.finite(x)) > 0L)
-  if (length(bad) > 0L) {
+  spoiled <- logical(length(chan_names))
+  for (i in seq_len(n_part)) {
+    spoiled <- spoiled | rowSums(!is.finite(.stft_signal(obj, i))) > 0L
+  }
+  if (any(spoiled)) {
     warning("eeg_stft(): missing or infinite values in ",
-            .name_list(chan_names[bad]), ". The time steps whose window holds ",
-            "such a value have no usable numbers for that channel.",
+            .name_list(chan_names[spoiled]), ". The time steps whose window ",
+            "holds such a value have no usable numbers for that channel.",
             call. = FALSE)
   }
 
   # ---- the transform ----
-  values <- .stft(x, samples$window, samples$step)
-  dimnames(values) <- list(chan_names, NULL, NULL)
+  if (input_class == "eeg") {
+    values <- .stft(obj[["data"]], samples$window, samples$step)
+    dimnames(values) <- list(chan_names, NULL, NULL)
+  } else {
+    # a fourth dimension: the epochs, or the conditions under their names
+    values <- array(0i, dim = c(length(chan_names), samples$window / 2 + 1,
+                                ceiling(n_t / samples$step), n_part))
+    for (i in seq_len(n_part)) {
+      values[, , , i] <- .stft(.stft_signal(obj, i), samples$window,
+                               samples$step)
+    }
+    dimnames(values) <- list(chan_names, NULL, NULL, names(obj[["evoked"]]))
+  }
 
-  # the middle of each window, on the time axis of the recording
+  # the middle of each window, on the time axis of the data
   start <- if (length(obj[["times"]]) > 0L) obj[["times"]][1L] else 0
   steps <- seq_len(dim(values)[3L]) - 1
   times <- start + (steps * samples$step + samples$step / 2 - 0.5) / sr
@@ -175,6 +224,26 @@ eeg_stft <- function(input_obj,
          original       = input_obj),
     class = "eeg_stft"
   )
+}
+
+
+# ----------------------------------------------------------------------------
+# The signals an object holds: the recording itself, one epoch after another,
+# or the average of one condition after another. .stft_count() says how many,
+# .stft_signal() gives the i-th as a channels x samples matrix.
+# ----------------------------------------------------------------------------
+.stft_count <- function(obj) {
+  switch(class(obj)[1L],
+         eeg        = 1L,
+         eeg_epochs = dim(obj[["data"]])[3L],
+         eeg_evoked = length(obj[["evoked"]]))
+}
+
+.stft_signal <- function(obj, i) {
+  switch(class(obj)[1L],
+         eeg        = obj[["data"]],
+         eeg_epochs = matrix(obj[["data"]][, , i], nrow = nrow(obj[["data"]])),
+         eeg_evoked = obj[["evoked"]][[i]])
 }
 
 
@@ -289,14 +358,15 @@ eeg_stft <- function(input_obj,
 #' Back From the Short-Time Fourier Transform to the Recording
 #'
 #' Works the signal out from the values of \code{\link{eeg_stft}} and puts it
-#' back into the recording: the channels that were transformed are replaced,
-#' everything else is as it was. With values that were not changed you get your
-#' recording back, to rounding.
+#' back into the recording, the epochs or the averaged data they were made from:
+#' the channels that were transformed are replaced, everything else is as it
+#' was. With values that were not changed you get your data back, to rounding.
 #'
 #' \strong{What you can change.} Change numbers inside \code{values}, for
 #' example set some to zero or scale them. The array must keep its shape and
-#' stay complex. At frequency 0 and at half the sampling rate only the real part
-#' counts, because the signal is real.
+#' stay complex. For epochs and averaged data it has a fourth dimension, so
+#' \code{values[, k, s, ]} is every epoch or condition. At frequency 0 and at
+#' half the sampling rate only the real part counts, because the signal is real.
 #'
 #' \strong{What you get after a change.} A change in one time step reaches only
 #' the samples of its window, and overlapping windows blend into each other. The
@@ -310,14 +380,20 @@ eeg_stft <- function(input_obj,
 #' sample of its window. A channel that had a few missing samples therefore
 #' comes back with a longer missing stretch, and the function warns.
 #'
+#' \strong{Epochs and averaged data.} The baseline of epochs is not corrected
+#' again, so a change can move the mean of the baseline window away from zero.
+#' The standard errors of averaged data (\code{se}) are left as they were: after
+#' a change they still describe the old average.
+#'
 #' One line is added to \code{preprocessing_history}.
 #'
 #' @param stft_obj The result of \code{\link{eeg_stft}}.
 #' @param verbose Logical. If \code{TRUE} (the default), says how many channels
 #'   were rebuilt.
 #'
-#' @return The recording (class \code{'eeg'}) that \code{eeg_stft()} was given,
-#'   with the data of the transformed channels worked out from the values.
+#' @return The object that \code{eeg_stft()} was given (class \code{'eeg'},
+#'   \code{'eeg_epochs'} or \code{'eeg_evoked'}), with the data of the
+#'   transformed channels worked out from the values.
 #'
 #' @examples
 #' \dontrun{
@@ -342,9 +418,10 @@ eeg_istft <- function(stft_obj, verbose = TRUE) {
   if (!is.logical(verbose) || length(verbose) != 1L || is.na(verbose)) {
     stop("verbose must be TRUE or FALSE.", call. = FALSE)
   }
-  original <- stft_obj[["original"]]
-  if (!inherits(original, "eeg")) {
-    stop("eeg_istft(): the recording the values were made from is not in ",
+  original    <- stft_obj[["original"]]
+  input_class <- class(original)[1L]
+  if (!input_class %in% c("eeg", "eeg_epochs", "eeg_evoked")) {
+    stop("eeg_istft(): the data the values were made from is not in ",
          "'stft_obj'. Run eeg_stft() again.", call. = FALSE)
   }
   values     <- stft_obj[["values"]]
@@ -353,25 +430,36 @@ eeg_istft <- function(stft_obj, verbose = TRUE) {
   wsize      <- stft_obj[["window_samples"]]
   hop        <- stft_obj[["step_samples"]]
 
-  shape <- c(length(chan_names), wsize / 2 + 1, ceiling(n_t / hop))
-  if (!is.complex(values) || length(dim(values)) != 3L ||
-      any(dim(values) != shape) ||
-      !(is.null(dimnames(values)[[1L]]) ||
-        identical(dimnames(values)[[1L]], chan_names))) {
-    stop("eeg_istft(): 'values' must still be a complex array of ",
-         paste(shape, collapse = " x "), " (channels x frequencies x time ",
-         "steps), with the channels in the order eeg_stft() gave them. Change ",
-         "the numbers inside it, for example ",
-         "values[, frequencies > 40, ] <- 0.", call. = FALSE)
-  }
-
-  # the rows of the recording that the values belong to
+  # the rows of the data that the values belong to
   all_names <- original[["channels"]]
   rows      <- match(chan_names, all_names)
-  if (anyNA(rows) || ncol(original[["data"]]) != n_t) {
-    stop("eeg_istft(): the values do not fit the recording in 'stft_obj' ",
-         "(other channel names or another length). Run eeg_stft() again.",
+  n_part    <- .stft_count(original)
+  if (anyNA(rows) || n_part == 0L || ncol(.stft_signal(original, 1L)) != n_t) {
+    stop("eeg_istft(): the values do not fit the data in 'stft_obj' (other ",
+         "channel names or another length). Run eeg_stft() again.",
          call. = FALSE)
+  }
+
+  # epochs and averaged data have a fourth dimension
+  shape <- c(length(chan_names), wsize / 2 + 1, ceiling(n_t / hop),
+             if (input_class != "eeg") n_part)
+  conditions <- names(original[["evoked"]])          # NULL without any
+  in_order <- function(k, want) {
+    have <- dimnames(values)[[k]]
+    is.null(have) || identical(have, want)
+  }
+  if (!is.complex(values) || length(dim(values)) != length(shape) ||
+      any(dim(values) != shape) || !in_order(1L, chan_names) ||
+      (input_class == "eeg_evoked" && !in_order(4L, conditions))) {
+    fourth <- switch(input_class, eeg_epochs = " x epochs",
+                     eeg_evoked = " x conditions", "")
+    stop("eeg_istft(): 'values' must still be a complex array of ",
+         paste(shape, collapse = " x "), " (channels x frequencies x time ",
+         "steps", fourth, "), with the channels",
+         if (input_class == "eeg_evoked") " and conditions",
+         " in the order eeg_stft() gave them. Change the numbers inside it, ",
+         "for example values[, frequencies > 40, ",
+         if (input_class != "eeg") ", ", "] <- 0.", call. = FALSE)
   }
   twice <- intersect(chan_names, all_names[duplicated(all_names)])
   if (length(twice) > 0L) {
@@ -381,16 +469,39 @@ eeg_istft <- function(stft_obj, verbose = TRUE) {
   }
 
   # ---- back to the signal ----
-  signal <- .istft(values, n_t, hop)
-  bad <- which(rowSums(!is.finite(signal)) > 0L)
-  if (length(bad) > 0L) {
+  # the data is changed in a variable of its own and put back once, so that R
+  # does not copy the whole object for every epoch
+  data    <- original[["data"]]
+  evoked  <- original[["evoked"]]
+  spoiled <- logical(length(chan_names))
+  for (i in seq_len(n_part)) {
+    piece <- if (input_class == "eeg") {
+      values
+    } else {
+      array(values[, , , i], dim = shape[1:3])
+    }
+    signal  <- .istft(piece, n_t, hop)
+    spoiled <- spoiled | rowSums(!is.finite(signal)) > 0L
+    if (input_class == "eeg") {
+      data[rows, ] <- signal
+    } else if (input_class == "eeg_epochs") {
+      data[rows, , i] <- signal
+    } else {
+      evoked[[i]][rows, ] <- signal
+    }
+  }
+  if (any(spoiled)) {
     warning("eeg_istft(): missing or infinite values in ",
-            .name_list(chan_names[bad]), ". A value that cannot be used ",
+            .name_list(chan_names[spoiled]), ". A value that cannot be used ",
             "spoils every sample of its window.", call. = FALSE)
   }
 
   out <- original
-  out[["data"]][rows, ] <- signal
+  if (input_class == "eeg_evoked") {
+    out[["evoked"]] <- evoked
+  } else {
+    out[["data"]] <- data
+  }
   out$preprocessing_history <- c(out$preprocessing_history, list(paste0(
     "eeg_istft(): rebuilt ", length(rows), " channel(s) from their short-time ",
     "Fourier transform (window ", signif(stft_obj[["window_length"]], 7),
@@ -470,8 +581,19 @@ print.eeg_stft <- function(x, ...) {
   cat("Step:              ", num(x[["step"]]), "s",
       paste0("(", x[["step_samples"]], " samples)"), "\n")
   cat("Sampling rate:     ", x[["sampling_rate"]], "Hz\n")
+  fourth <- ""
+  if (length(size) == 4L) {
+    if (inherits(x[["original"]], "eeg_evoked")) {
+      cat("Conditions:        ", size[4L],
+          paste0("(", .name_list(names(x[["original"]][["evoked"]])), ")"), "\n")
+      fourth <- " x conditions"
+    } else {
+      cat("Epochs:            ", size[4L], "\n")
+      fourth <- " x epochs"
+    }
+  }
   cat("Complex array:     ", paste(size, collapse = " x "),
-      "(channels x frequencies x time steps)\n")
+      paste0("(channels x frequencies x time steps", fourth, ")"), "\n")
   cat("The values are not in uV and not power.\n")
 
   cat("\n")

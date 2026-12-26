@@ -48,8 +48,8 @@ Version 0.0.0.9000 — under active development. Currently reads BioSemi `.bdf` 
 | EOG regression (fast alternative to ICA for eye artifacts; continuous and epoched data) | `fit_eog_regression()`, `apply_eog_regression()`, `subtract_evoked()` | ✅ |
 | Epoching & visualization | `epoch_eeg()`, `plot_epochs()` | ✅ |
 | Spectral analysis (amplitude, power and phase by FFT; power per Hz by Welch's method or by multitaper; power in the delta, theta, alpha, beta and gamma bands or in bands of your own; continuous, epoched and evoked data; brain channels by default, with `channels` and `exclude` to choose others; "bad" stretches left out of the Welch and multitaper estimates) | `eeg_fft()`, `eeg_psd_welch()`, `eeg_multitaper()`, `eeg_band_power()` | ✅ |
-| Time-frequency analysis (power of each channel at each frequency and each moment, by Morlet wavelets or by multitaper; continuous data, where values that depend on a "bad" stretch are set to `NA`, epochs, with the average power and the inter-trial coherence of each condition, and averaged data, with the power of each condition's average; baseline correction of the power, as a difference, ratio, percent change or z-score; a picture of time against frequency) | `eeg_tfr()`, `eeg_tfr_baseline()`, `plot()` | ⚠️ in development |
-| Cross-spectral density (for every pair of channels and every frequency, how much the two share that rhythm and which of them is ahead; from epochs, by the Fourier, multitaper or Morlet method; the mean over a band such as 8 to 12 Hz or over several bands; the coherence and the phase lag of each pair; a picture of the matrices, one panel for each frequency or band) | `eeg_cross_spectrum()`, `eeg_cross_spectrum_mean()`, `eeg_coherence()`, `plot()` | ⚠️ in development |
+| Time-frequency analysis (power of each channel at each frequency and each moment, by Morlet wavelets or by multitaper; continuous data, where values that depend on a "bad" stretch are set to `NA`, epochs, with the average power and the inter-trial coherence of each condition, and averaged data, with the power of each condition's average; baseline correction of the power, as a difference, ratio, percent change or z-score; a picture of time against frequency) | `eeg_tfr()`, `eeg_tfr_baseline()`, `plot()` | ✅ |
+| Cross-spectral density (for every pair of channels and every frequency, how much the two share that rhythm and which of them is ahead; from epochs, by the Fourier, multitaper or Morlet method; the mean over a band such as 8 to 12 Hz or over several bands; the coherence and the phase lag of each pair; a picture of the matrices, one panel for each frequency or band) | `eeg_cross_spectrum()`, `eeg_cross_spectrum_mean()`, `eeg_coherence()`, `plot()` | ✅ |
 | Hilbert transform (amplitude envelope or phase of each channel; continuous and epoched data) | `apply_hilbert()` | ✅ |
 | Topography & montage | `plot_topography()`, `create_montage()`, `read_custom_montage()` | ✅ |
 | Current source density (reference-free surface Laplacian; continuous and epoched data) | `compute_csd()` | ✅ |
@@ -324,11 +324,11 @@ eeganalysis
 │   │   ├── plot.eeg_tfr()                   ← Picture of a result: time against frequency, the value as a colour
 │   │   └── print.eeg_tfr()                  ← Display time-frequency object nicely
 │   │
-│   ├── cross_spectrum.R                     ← Cross-spectral density of epochs: how much each pair of channels shares a rhythm, and which is ahead (in development)
+│   ├── cross_spectrum.R                     ← Cross-spectral density of epochs: how much each pair of channels shares a rhythm, and which is ahead
 │   │   ├── eeg_cross_spectrum()             ← Fourier, multitaper or Morlet method: one complex number for each pair of channels and each frequency
 │   │   └── print.eeg_cross_spectrum()       ← Display cross-spectral density object nicely
 │   │
-│   ├── cross_spectrum_tools.R               ← What to do with a cross-spectral density (in development)
+│   ├── cross_spectrum_tools.R               ← What to do with a cross-spectral density
 │   │   ├── eeg_cross_spectrum_mean()        ← Mean over one band of frequencies or several, such as 8 to 12 Hz
 │   │   ├── eeg_coherence()                  ← How much each pair shares a rhythm (0 to 1) and which channel is ahead (phase lag in degrees)
 │   │   ├── plot.eeg_cross_spectrum()        ← Picture of the matrices: one panel for each frequency or band, the value as a colour

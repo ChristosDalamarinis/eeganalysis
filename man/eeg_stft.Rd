@@ -46,13 +46,15 @@ to half the sampling rate.}
 \item{window_samples, step_samples}{The same in samples.}
 \item{n_times}{The number of samples of the recording.}
 \item{sampling_rate}{Sampling rate in Hz.}
+\item{original}{The recording the values were made from, all its channels,
+unchanged.}
 }
 }
 \description{
 Cuts every channel into short windows that overlap, fades each window with a
 sine shape and takes its Fourier transform. The result is one complex number
-for every channel, frequency and time step. Nothing is lost: the signal can
-be worked out from these numbers again.
+for every channel, frequency and time step. Nothing is lost:
+\code{\link{eeg_istft}} works the signal out from these numbers again.
 }
 \details{
 \strong{What the values are.} They are not in uV and they are not power.
@@ -84,7 +86,10 @@ numbers for that channel.
 
 \strong{Size.} The result holds channels x frequencies x time steps complex
 numbers of 16 bytes each. With the default step that is about twice the size
-of the data: 64 channels and 10 minutes at 512 Hz are about 316 MB.
+of the data: 64 channels and 10 minutes at 512 Hz are about 316 MB. The
+result also holds the recording itself, which \code{\link{eeg_istft}} needs.
+In an R session that takes no extra memory, but a result saved to a file
+takes the recording with it.
 }
 \examples{
 \dontrun{
@@ -101,6 +106,6 @@ of the data: 64 channels and 10 minutes at 512 Hz are about 316 MB.
 
 }
 \seealso{
-\code{\link{eeg_tfr}}, \code{\link{eeg_fft}},
-\code{\link{eeg_psd_welch}}
+\code{\link{eeg_istft}}, \code{\link{eeg_tfr}},
+\code{\link{eeg_fft}}, \code{\link{eeg_psd_welch}}
 }

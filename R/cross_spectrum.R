@@ -28,7 +28,7 @@
 #
 # Author: Christos Dalamarinis
 # Date: Dec - 2026
-# Status: In development
+# Status: Tested
 # ============================================================================
 
 #' Cross-Spectral Density of Epochs

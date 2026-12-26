@@ -2,7 +2,7 @@
 % Please edit documentation in R/stft.R
 \name{eeg_stft}
 \alias{eeg_stft}
-\title{Short-Time Fourier Transform of a Continuous Recording}
+\title{Short-Time Fourier Transform}
 \usage{
 eeg_stft(
   input_obj,
@@ -14,7 +14,8 @@ eeg_stft(
 )
 }
 \arguments{
-\item{input_obj}{A continuous recording, class \code{'eeg'}.}
+\item{input_obj}{A continuous recording (class \code{'eeg'}), epochs
+(\code{'eeg_epochs'}) or averaged data (\code{'eeg_evoked'}).}
 
 \item{window_length}{Numeric. The length of one window in seconds.}
 
@@ -36,7 +37,8 @@ were left out.}
 An object of class \code{'eeg_stft'}, a list with:
 \describe{
 \item{values}{Complex array, channels x frequencies x time steps, with the
-channel names as the first dimnames.}
+channel names as the first dimnames. For epochs a fourth dimension holds
+the epochs, for averaged data the conditions, under their names.}
 \item{frequencies}{The frequencies of the second dimension in Hz, from 0
 to half the sampling rate.}
 \item{times}{The time of each step in seconds: the middle of its window.}
@@ -44,9 +46,10 @@ to half the sampling rate.}
 \item{channel_types}{Channel types of those channels.}
 \item{window_length, step}{The window and the step in seconds.}
 \item{window_samples, step_samples}{The same in samples.}
-\item{n_times}{The number of samples of the recording.}
+\item{n_times}{The number of samples of the recording, or of one epoch or
+average.}
 \item{sampling_rate}{Sampling rate in Hz.}
-\item{original}{The recording the values were made from, all its channels,
+\item{original}{The object the values were made from, all its channels,
 unchanged.}
 }
 }
@@ -78,18 +81,25 @@ reaches past the recording, where it sees zeros, so the first and the last
 steps are made from less data. The time of the last step can lie after the
 end of the recording.
 
+\strong{Epochs and averaged data.} Every epoch, and every condition of
+averaged data, is transformed on its own, with zeros at its own two ends, so
+no window reaches into the next one. The values then have a fourth
+dimension: the epochs, or the conditions under their names. The times are
+those of the epochs, so 0 is the event. A window that is long next to an
+epoch leaves only a few time steps, most of them near an end.
+
 \strong{Bad stretches and missing values.} All samples are used, also those
 inside stretches marked as bad, because the signal could not be worked out
 again without them. A channel with missing or infinite values gives a
 warning, and the steps whose window holds such a value have no usable
 numbers for that channel.
 
-\strong{Size.} The result holds channels x frequencies x time steps complex
-numbers of 16 bytes each. With the default step that is about twice the size
-of the data: 64 channels and 10 minutes at 512 Hz are about 316 MB. The
-result also holds the recording itself, which \code{\link{eeg_istft}} needs.
-In an R session that takes no extra memory, but a result saved to a file
-takes the recording with it.
+\strong{Size.} The result holds channels x frequencies x time steps (x epochs
+or conditions) complex numbers of 16 bytes each. With the default step that
+is about twice the size of the data: 64 channels and 10 minutes at 512 Hz are
+about 316 MB. The result also holds the data it was made from, which
+\code{\link{eeg_istft}} needs. In an R session that takes no extra memory,
+but a result saved to a file takes that data with it.
 }
 \examples{
 \dontrun{
@@ -102,6 +112,15 @@ takes the recording with it.
 
   # A step of a quarter of the window, for all channels
   st <- eeg_stft(eeg, window_length = 1, step = 0.25, channels = "all")
+
+  # Epochs (the recording needs events): a fourth dimension, one for each
+  ep <- epoch_eeg(eeg, tmin = -0.5, tmax = 1.5)
+  st <- eeg_stft(ep, window_length = 0.5)
+  dim(st$values)
+
+  # Averaged data: the fourth dimension holds the conditions
+  st <- eeg_stft(average_epochs(ep), window_length = 0.5)
+  dimnames(st$values)[[4]]
 }
 
 }

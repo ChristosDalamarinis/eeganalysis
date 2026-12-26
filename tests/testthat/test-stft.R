@@ -5,16 +5,18 @@
 # stft.R cuts every channel of a continuous recording into short windows that
 # overlap, fades each window with a sine shape and takes its Fourier transform.
 # The user calls eeg_stft(). The result is one complex number for each channel,
-# frequency and time step.
+# frequency and time step. eeg_istft() goes back from these numbers to the
+# recording.
 #
 # The helpers .stft_samples() (seconds to samples and the rules for the window
-# and the step) and .stft() (the transform) do the work. They are tested
-# through eeg_stft(), except that the block size of .stft() is also tested
-# directly.
+# and the step), .stft() (the transform) and .istft() (the way back) do the
+# work. They are tested through eeg_stft() and eeg_istft(), except that the
+# block sizes of .stft() and .istft() are also tested directly.
 #
 # Functions tested:
 #   1. eeg_stft()
-#   2. print.eeg_stft()
+#   2. eeg_istft()
+#   3. print.eeg_stft()
 #
 # Test suites:
 #   1. Reference numbers
@@ -26,6 +28,10 @@
 #   7. Which channels
 #   8. Missing values
 #   9. The result and what is printed
+#  10. Back to the signal: reference numbers
+#  11. Back to the signal: known answers and another way
+#  12. Back to the signal: what goes where
+#  13. Back to the signal: input checks and missing values
 # ============================================================================
 
 # ----------------------------------------------------------------------------
@@ -657,7 +663,7 @@ test_that("the result has its class and fields", {
   expect_identical(names(r), c("values", "frequencies", "times", "channels",
                                "channel_types", "window_length", "step",
                                "window_samples", "step_samples", "n_times",
-                               "sampling_rate"))
+                               "sampling_rate", "original"))
   expect_true(is.complex(r$values))
   expect_identical(dimnames(r$values), list(c("C3", "C4"), NULL, NULL))
   expect_identical(r$n_times, 40L)
@@ -689,4 +695,337 @@ test_that("the printout says what was done", {
   expect_match(out, "2 x 9 x 5 \\(channels x frequencies x time steps\\)",
                all = FALSE)
   expect_match(out, "not in uV", all = FALSE)
+})
+
+# ============================================================================
+# 10. Back to the signal: reference numbers
+#
+# The values of the four setups are changed (each one by a factor made from its
+# channel, frequency and time step) and turned back into a signal. The factor
+# is complex at frequency 0 and at half the sampling rate too, where only the
+# real part can count. The numbers below are what the reference implementation
+# gives, channel by sample.
+# ============================================================================
+
+change_values <- function(v) {
+  ch <- slice.index(v, 1) - 1
+  k  <- slice.index(v, 2) - 1
+  s  <- slice.index(v, 3) - 1
+  v * exp(1i * (0.4 * k + 0.9 * s + ch)) * (1 + k / 10)
+}
+
+# Random complex values in an array of the same shape and names
+random_values <- function(v) {
+  v[] <- complex(real = stats::rnorm(length(v)),
+                 imaginary = stats::rnorm(length(v)))
+  v
+}
+
+back <- function(s) eeg_istft(s, verbose = FALSE)
+
+back_a <- matrix(c(
+    0.81442080830012942, -0.05206975058769768, 1.1157107583503976, -0.13457463414498455,
+    1.3458182097568856, -0.40623315965621409, 1.5047113923320854, -0.4688089830906978,
+    1.5770996081467339, -0.59165592474062179, 1.5207260380179, -0.61182982339581748,
+    1.2251234872352632, -0.59594572279368641, 0.72861397401168315, -0.46929534361174297,
+    0.13486166146997108, -0.26187357316651627, -0.43523618450057794, -0.023131303274469536,
+    -0.86511302815523561, 0.22534137460781895, -1.1108881831027073, 0.40859011094160658,
+    -1.2222120664534826, 0.63232210549031376, -1.1598806577696945, 0.88798851694293413,
+    -0.82895091026784806, 1.1070446568583781, -0.26908570183974717, 1.239479341694798,
+    0.38204261196671019, 1.2471391742043574, 0.96581980703185255, 1.1331557670455861,
+    1.3254860465585308, 0.91572960336571807, 1.3907604015079271, 0.67051833383281889,
+    1.19686807509114, 0.43168550743001838, 0.7755374257035017, 0.094634620365762201,
+    0.092012964873023767, -0.32352081174890679, -0.67626357320863462, -0.754689423919785,
+    -1.2619328435434372, -1.1305145096303886, -1.4908685631765155, -1.3910612426234576,
+    -1.3081427269254013, -1.5117248758571877, -0.8740375294404642, -1.506603430824079,
+    -0.40958714940239976, -1.4957090373006638, -0.088835328566268329, -1.4390191449339076,
+    0.060254562905070197, -1.2403184203879096, 0.070689037783700018, -0.89686811160580304,
+    0.1392204526950635, -0.47364857365447655, 0.45695611602212377, -0.052747784046560484,
+    0.91375890593690268, 0.32069204876086038, 1.3888342965075433, 0.51166655826778751,
+    1.4754176971366264, 0.70830425835662358, 1.2492762215283497, 0.75833196641462808,
+    0.43184870778846174, 0.90454576524779828, -0.67266373503453036, 0.62225998305649299),
+  nrow = 2)
+
+back_b <- matrix(c(
+    0.95811835072700247, -0.14054747144403901, 1.2361844436385114, -0.21278210556491059,
+    1.3668102877044188, -0.44135100217629269, 1.3483842628696119, -0.42524336168567861,
+    1.0964757863699581, -0.40303557647986799, 0.67586825074553381, -0.21352343056871237,
+    0.12936762058345827, 0.047138014872690925, -0.4327021684373194, 0.41297610296456205,
+    -0.8403446421406191, 0.78451533122575756, -0.97343959030053995, 1.0673838643106432,
+    -0.80400926941054496, 1.3006833761129588, -0.35610226959954361, 1.4070036644496293,
+    0.2691262971995016, 1.3394062932566646, 0.86772779778022491, 1.101009512678095,
+    1.3501892279393501, 0.79138000445801349, 1.5763126737785556, 0.39497351863594526,
+    1.3988257098566257, -0.032246543618538195, 0.86603436888566976, -0.38177203835313533,
+    0.15960663617425894, -0.61574756806885378, -0.53987074344941122, -0.71544020454462964,
+    -0.99255071111697113, -0.63179256968917341, -1.0519892781781945, -0.38774750606089831,
+    -0.67472236113433148, -0.035849116502028794, 0.022140341583941653, 0.42745469596718533,
+    0.73471793183813139, 0.88059707464747183, 1.1438019429780779, 1.2274690523696212,
+    1.1728370998203959, 1.446906875591607, 0.84519272336342344, 1.5351759848639512,
+    0.37906265000913958, 1.3852594154754976, 0.035250754371782031, 1.0287838690792119,
+    -0.10469495972428947, 0.58685443909843082, -0.053582732186193853, -0.023996226290863884,
+    -0.21840712017646347, -0.53823461794907224, -0.33423911594295941, -1.1070395252005472,
+    -0.80363409265942498, -1.2440107372476636, 0.089460922224096462, -1.9667583427788715,
+    0.78094774387644561, -0.71967639606176181),
+  nrow = 2)
+
+back_c <- matrix(c(
+    0.81526025422872417, -0.060587369616781822, 1.1156842145251011, -0.13862159697886745,
+    1.3463702650059597, -0.39735423111619317, 1.504985822970192, -0.47183764215371493,
+    1.5610785421016817, -0.56055670112472433, 1.5047046498670151, -0.60432559829821864,
+    1.1925642028398675, -0.37618246163889862, 0.78110450768919171, -0.30655590341086358,
+    0.079690139437336049, 0.82638926003306312, -0.60344610037383384, 0.83011280884159722),
+  nrow = 2)
+
+back_d <- matrix(c(
+    0.86815191377603418, -0.15740068155567213, 1.2180819836503169, -0.23940736075850241,
+    1.3927182621229635, -0.52588742318698822, 1.5621509675850416, -0.59501617359327796,
+    1.5648951265330515, -0.73674033520870719, 1.4886160154535515, -0.75563583249385791,
+    1.2418382250682891, -0.80544635685981114, 0.83494496148569497, -0.73569823149311586,
+    0.28509092273125958, -0.59948912845691937, -0.30618074052371397, -0.38503056445167883,
+    -0.83953740382954156, -0.10597864669428757, -1.233545196323012, 0.16505512495039948,
+    -1.4095931812283993, 0.44858491482285529, -1.3824808977023051, 0.63436416070464952,
+    -1.1851359289735399, 0.78617878777423689, -0.83342860201447277, 0.91971169382243034,
+    -0.3240737180102935, 1.0399857888908897, 0.29820706698471855, 1.0900283777364355,
+    0.89242929121126324, 1.0427098937322685, 1.308460765960241, 0.88849684791244354,
+    1.4157721138970474, 0.63652005673144574, 1.1868203430948057, 0.31578080871821201,
+    0.66946785843527334, -0.034406607251726833, 0.065360884606778788, -0.36440174124499153,
+    -0.50331649004364265, -0.6531922160274668, -0.95109251020365282, -0.95545388771986095,
+    -1.1313160845750703, -1.3248460037086502, -1.0274618956884694, -1.6535863538693309,
+    -0.71337293487296027, -1.8976810848514809, -0.3945408406526113, -2.0173851397154756,
+    -0.24184553132361045, -1.9897402131654813, -0.26891312444588078, -1.8364536640122089,
+    -0.34150431946592835, -1.5544099904404882, -0.21410241702880273, -1.2382765600417374,
+    0.18940231449844613, -0.88496401650276924, 0.8737169546241782, -0.63001941476743495,
+    1.4138107889300704, -0.27844027551525757, 1.7394854452225852, -0.067937564964084859,
+    1.421193189249145, 0.36827879530751417, 0.038226369170190858, 0.47061561081787034),
+  nrow = 2)
+
+ref_back <- list(back_a, back_b, back_c, back_d)
+
+test_that("changed values give the signal of the reference implementation", {
+  for (i in seq_along(ref_stft)) {
+    s <- run_ref(ref_stft[[i]])
+    s$values <- change_values(s$values)
+    expect_lt(rel_diff(unname(back(s)$data), ref_back[[i]]), 1e-12)
+  }
+})
+
+# ============================================================================
+# 11. Back to the signal: known answers and another way
+# ============================================================================
+
+test_that("values that were not changed give the recording back", {
+  set.seed(4)
+  for (p in list(c(1, 4, 2), c(7, 16, 8), c(40, 16, 2), c(101, 100, 50),
+                 c(257, 64, 16), c(131, 96, 6))) {
+    x <- stft_eeg(matrix(stats::rnorm(3 * p[1], 0, 20), 3))
+    y <- back(st(x, p[2] / 16, step = p[3] / 16))
+    expect_identical(dim(y$data), dim(x$data))
+    expect_lt(rel_diff(y$data, x$data), 1e-12)
+  }
+})
+
+# The way back with every Fourier sum written out by its formula
+plain_istft <- function(v, n_t, wsize, hop) {
+  n_step <- dim(v)[3L]
+  n_f <- wsize / 2 + 1
+  win <- sin(pi * (0:(wsize - 1) + 0.5) / wsize)
+  lead <- (wsize - hop) / 2
+  out <- matrix(0, dim(v)[1L], n_t)
+  for (i in 0:(n_t - 1)) {
+    q <- i + lead - (0:(n_step - 1)) * hop    # where sample i lies in a window
+    covers <- which(q >= 0 & q < wsize)
+    over <- sum(win[q[covers] + 1]^2)
+    for (s in covers) {
+      m <- q[s]
+      wave <- Re(v[, 1, s]) + Re(v[, n_f, s]) * cos(pi * m)
+      for (k in seq_len(n_f - 2)) {
+        wave <- wave + 2 * Re(v[, k + 1, s] * exp(2i * pi * k * m / wsize))
+      }
+      out[, i + 1] <- out[, i + 1] +
+        wave / wsize * win[m + 1] / sqrt(over / wsize)
+    }
+  }
+  out
+}
+
+test_that("the sums written out by hand give the same signal", {
+  set.seed(2)
+  for (p in list(c(29, 16, 4), c(33, 12, 6), c(21, 8, 2), c(15, 4, 2))) {
+    s <- st(stft_eeg(stft_signal(p[1])), p[2] / 16, step = p[3] / 16)
+    s$values <- random_values(s$values)
+    expect_lt(rel_diff(unname(back(s)$data),
+                       plain_istft(s$values, p[1], p[2], p[3])), 1e-12)
+  }
+})
+
+test_that("changed values give the signal whose own values are closest to them", {
+  # Because the transform keeps the energy, moving away from the closest signal
+  # by any d must add exactly the energy of d to the squared distance
+  set.seed(3)
+  x <- stft_eeg()
+  s <- st(x)
+  s$values <- random_values(s$values)
+  best <- back(s)$data
+  distance <- function(signal) {
+    x$data <- signal
+    off <- st(x)$values - s$values
+    energy(off, 1) + energy(off, 2)
+  }
+  for (size in c(0.1, 1, 10)) {
+    d <- matrix(stats::rnorm(length(best), 0, size), nrow(best))
+    expect_equal(distance(best + d) - distance(best), sum(d^2),
+                 tolerance = 1e-8)
+  }
+})
+
+test_that("setting the upper frequencies to zero takes a fast wave out", {
+  t <- (0:2559) / 256
+  slow <- sin(2 * pi * 5 * t)
+  s <- st(stft_eeg(rbind(slow + sin(2 * pi * 40 * t)), sr = 256))
+  s$values[, s$frequencies > 20, ] <- 0
+  y <- back(s)$data[1, ]
+  mid <- 257:2304                       # without the first and the last second
+  expect_lt(max(abs(y - slow)[mid]), 0.002)
+})
+
+test_that("a change in one time step reaches only the samples of its window", {
+  x <- stft_eeg(stft_signal(80L))
+  s <- st(x, 1, step = 0.25)              # window 16, step 4 samples
+  s$values[, , 8] <- 0                    # the 8th of 20 time steps
+  d <- back(s)$data - x$data
+  # the 8th window covers samples 7 * 4 - 6 to 7 * 4 + 9, counted from 0
+  inside <- 0:79 >= 22 & 0:79 <= 37
+  expect_lt(max(abs(d[, !inside])), 1e-12)
+  expect_true(all(colSums(abs(d[, inside])) > 1e-6))
+})
+
+test_that("the block size does not change the signal", {
+  v <- change_values(.stft(stft_signal(101L), 16, 4))
+  whole <- .istft(v, 101, 4)
+  for (max_values in c(1, 32, 33, 96, 500)) {
+    expect_identical(.istft(v, 101, 4, max_values = max_values), whole)
+  }
+  expect_identical(.istft(v[1, , , drop = FALSE], 101, 4, max_values = 40),
+                   whole[1, , drop = FALSE])
+})
+
+# ============================================================================
+# 12. Back to the signal: what goes where
+# ============================================================================
+
+test_that("only the transformed channels are replaced, the rest is kept", {
+  x <- mixed()
+  x$annotations <- data.frame(onset = 0.5, duration = 1,
+                              description = "BAD_movement")
+  s <- st(x)                                               # C3 and C4
+  s$values[] <- 0
+  out <- back(s)
+  expect_s3_class(out, "eeg")
+  expect_true(all(out$data[c(1, 3), ] == 0))
+  expect_identical(out$data[c(2, 4), ], x$data[c(2, 4), ])
+  expect_identical(names(out), names(x))
+  keep <- setdiff(names(x), c("data", "preprocessing_history"))
+  expect_identical(out[keep], x[keep])
+  # the history counts the rebuilt channels, not all of them
+  expect_match(out$preprocessing_history[[length(out$preprocessing_history)]],
+               "rebuilt 2 channel")
+})
+
+test_that("every rebuilt channel goes back to its own row", {
+  x <- mixed()
+  s <- st(x, channels = c("Status", "C4", "VEOG"))
+  expect_lt(rel_diff(back(s)$data, x$data), 1e-12)
+  s$values["C4", , ] <- 0
+  out <- back(s)
+  expect_true(all(out$data[3, ] == 0))
+  expect_lt(rel_diff(out$data[-3, ], x$data[-3, ]), 1e-12)
+  expect_identical(out$data[1, ], x$data[1, ])         # C3 was not transformed
+})
+
+test_that("a line is added to the history, and nothing given is changed", {
+  x <- stft_eeg()
+  before <- x
+  s <- st(x, 1, step = 0.25)
+  kept <- s
+  out <- back(s)
+  n <- length(x$preprocessing_history)
+  expect_length(out$preprocessing_history, n + 1L)
+  expect_match(
+    out$preprocessing_history[[n + 1L]],
+    "eeg_istft\\(\\): rebuilt 2 channel\\(s\\).*window 1 s, step 0.25 s")
+  expect_identical(s, kept)
+  expect_identical(x, before)
+  expect_identical(s$original, x)
+})
+
+test_that("the message says how many channels were rebuilt", {
+  s <- st(mixed())
+  expect_message(eeg_istft(s), "2 of 4 channels rebuilt")
+  expect_silent(eeg_istft(s, verbose = FALSE))
+})
+
+# ============================================================================
+# 13. Back to the signal: input checks and missing values
+# ============================================================================
+
+test_that("only the result of eeg_stft() is taken", {
+  expect_error(eeg_istft(stft_eeg()), "Got: 'eeg'")
+  expect_error(eeg_istft(st()$values), "takes the result of eeg_stft")
+  expect_error(eeg_istft(unclass(st())), "takes the result of eeg_stft")
+  for (v in list(NA, 1, c(TRUE, FALSE), "yes")) {
+    expect_error(eeg_istft(st(), verbose = v), "verbose must be")
+  }
+})
+
+test_that("values that lost their shape are refused", {
+  s <- st()
+  with_values <- function(values) {
+    s$values <- values
+    back(s)
+  }
+  expect_error(with_values(Mod(s$values)),
+               "must still be a complex array of 2 x 9 x 5")
+  expect_error(with_values(Re(s$values)), "complex array")
+  expect_error(with_values(s$values[1, , , drop = FALSE]), "complex array")
+  expect_error(with_values(s$values[, -1, ]), "complex array")
+  expect_error(with_values(s$values[, , -1]), "complex array")
+  expect_error(with_values(s$values[1, , ]), "complex array")
+  expect_error(with_values(c(s$values)), "complex array")
+  expect_error(with_values(s$values[c(2, 1), , ]),
+               "in the order eeg_stft\\(\\) gave them")
+  # without names the order cannot be checked, and the values are taken
+  expect_silent(with_values(unname(s$values)))
+})
+
+test_that("values that do not fit the recording they carry are refused", {
+  s <- st()
+  a <- s
+  a$original <- NULL
+  expect_error(back(a), "is not in 'stft_obj'")
+  b <- s
+  b$original$channels <- c("C3", "Fz")
+  expect_error(back(b), "do not fit the recording")
+  d <- s
+  d$original$data <- d$original$data[, -1]
+  expect_error(back(d), "do not fit the recording")
+})
+
+test_that("two channels of the same name are refused", {
+  x <- stft_eeg()
+  x$channels <- c("C3", "C3")
+  expect_error(back(st(x)), "two channels of the recording are called C3")
+  # also when only one of the two was transformed
+  expect_error(back(st(x, channels = 2)), "are called C3")
+})
+
+test_that("a missing value spoils the samples of its windows, with a warning", {
+  x <- stft_eeg()
+  x$data[2, 20] <- NA                               # sample 19, counted from 0
+  s <- suppressWarnings(st(x))
+  expect_warning(out <- back(s), "missing or infinite values in C4")
+  # the windows that hold sample 19 cover samples 4 to 27
+  expect_identical(which(is.na(out$data[2, ])), 5:28)
+  expect_lt(rel_diff(out$data[2, -(5:28)], x$data[2, -(5:28)]), 1e-12)
+  expect_false(anyNA(out$data[1, ]))
+  expect_lt(rel_diff(out$data[1, ], x$data[1, ]), 1e-12)
 })

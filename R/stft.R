@@ -7,10 +7,10 @@
 # Fourier transform. The result is one complex number for every channel,
 # frequency and time step.
 #
-# It is made so that nothing is lost: the signal can be worked out from these
-# numbers again. That is what it is for (change something at a certain time and
-# frequency, then go back to the signal). It is not the tool for reading power
-# over time: eeg_tfr() is.
+# It is made so that nothing is lost: eeg_istft() works the signal out from
+# these numbers again and puts it back into the recording. That is what it is
+# for (change something at a certain time and frequency, then go back to the
+# signal). It is not the tool for reading power over time: eeg_tfr() is.
 #
 # The window, the rules for its length and step, the way the two ends of the
 # recording are treated and the size of the numbers are those of the reference
@@ -25,8 +25,8 @@
 #'
 #' Cuts every channel into short windows that overlap, fades each window with a
 #' sine shape and takes its Fourier transform. The result is one complex number
-#' for every channel, frequency and time step. Nothing is lost: the signal can
-#' be worked out from these numbers again.
+#' for every channel, frequency and time step. Nothing is lost:
+#' \code{\link{eeg_istft}} works the signal out from these numbers again.
 #'
 #' \strong{What the values are.} They are not in uV and they are not power.
 #' With the default step a wave of amplitude A gives about
@@ -57,7 +57,10 @@
 #'
 #' \strong{Size.} The result holds channels x frequencies x time steps complex
 #' numbers of 16 bytes each. With the default step that is about twice the size
-#' of the data: 64 channels and 10 minutes at 512 Hz are about 316 MB.
+#' of the data: 64 channels and 10 minutes at 512 Hz are about 316 MB. The
+#' result also holds the recording itself, which \code{\link{eeg_istft}} needs.
+#' In an R session that takes no extra memory, but a result saved to a file
+#' takes the recording with it.
 #'
 #' @param input_obj A continuous recording, class \code{'eeg'}.
 #' @param window_length Numeric. The length of one window in seconds.
@@ -85,6 +88,8 @@
 #'   \item{window_samples, step_samples}{The same in samples.}
 #'   \item{n_times}{The number of samples of the recording.}
 #'   \item{sampling_rate}{Sampling rate in Hz.}
+#'   \item{original}{The recording the values were made from, all its channels,
+#'     unchanged.}
 #' }
 #'
 #' @examples
@@ -100,8 +105,8 @@
 #'   st <- eeg_stft(eeg, window_length = 1, step = 0.25, channels = "all")
 #' }
 #'
-#' @seealso \code{\link{eeg_tfr}}, \code{\link{eeg_fft}},
-#'   \code{\link{eeg_psd_welch}}
+#' @seealso \code{\link{eeg_istft}}, \code{\link{eeg_tfr}},
+#'   \code{\link{eeg_fft}}, \code{\link{eeg_psd_welch}}
 #' @export
 eeg_stft <- function(input_obj,
                      window_length,
@@ -166,7 +171,8 @@ eeg_stft <- function(input_obj,
          window_samples = samples$window,
          step_samples   = samples$step,
          n_times        = n_t,
-         sampling_rate  = sr),
+         sampling_rate  = sr,
+         original       = input_obj),
     class = "eeg_stft"
   )
 }
@@ -239,16 +245,10 @@ eeg_stft <- function(input_obj,
   n_t    <- ncol(x)
   n_step <- ceiling(n_t / hop)
   n_f    <- wsize / 2 + 1
-  win    <- sin((seq_len(wsize) - 0.5) / wsize * pi)
-
-  # how much the squared windows add up at each sample
-  len   <- (n_step - 1) * hop + wsize
-  cover <- numeric(len)
-  for (s in seq_len(n_step)) {
-    at        <- (s - 1) * hop + seq_len(wsize)
-    cover[at] <- cover[at] + win^2
-  }
-  norm <- sqrt(wsize * cover)
+  win    <- .stft_window(wsize)
+  cover  <- .stft_cover(win, hop, n_step)
+  len    <- length(cover)
+  norm   <- sqrt(wsize * cover)
 
   # time down the rows, with the zeros in front and behind
   padded <- matrix(0, len, n_ch)
@@ -267,6 +267,178 @@ eeg_stft <- function(input_obj,
     out[, , b] <- aperm(ft, c(3L, 1L, 2L))
   }
   out
+}
+
+
+# The sine window of 'wsize' samples
+.stft_window <- function(wsize) sin((seq_len(wsize) - 0.5) / wsize * pi)
+
+
+# How much the squared windows add up at each sample, over the whole stretch
+# that the 'n_step' windows cover: (n_step - 1) * hop + length(win) samples
+.stft_cover <- function(win, hop, n_step) {
+  cover <- numeric((n_step - 1) * hop + length(win))
+  for (s in seq_len(n_step)) {
+    at        <- (s - 1) * hop + seq_along(win)
+    cover[at] <- cover[at] + win^2
+  }
+  cover
+}
+
+
+#' Back From the Short-Time Fourier Transform to the Recording
+#'
+#' Works the signal out from the values of \code{\link{eeg_stft}} and puts it
+#' back into the recording: the channels that were transformed are replaced,
+#' everything else is as it was. With values that were not changed you get your
+#' recording back, to rounding.
+#'
+#' \strong{What you can change.} Change numbers inside \code{values}, for
+#' example set some to zero or scale them. The array must keep its shape and
+#' stay complex. At frequency 0 and at half the sampling rate only the real part
+#' counts, because the signal is real.
+#'
+#' \strong{What you get after a change.} A change in one time step reaches only
+#' the samples of its window, and overlapping windows blend into each other. The
+#' changed values need not be the transform of any signal. The result is then
+#' the signal whose own values are closest to them. Setting a frequency to zero
+#' is therefore not the same as filtering it out, least of all at the two ends
+#' of the recording, where the signal starts and stops abruptly. To filter a
+#' whole recording, use \code{\link{eeg_bandpass}} or \code{\link{eeg_notch}}.
+#'
+#' \strong{Missing values.} A value that is missing or infinite spoils every
+#' sample of its window. A channel that had a few missing samples therefore
+#' comes back with a longer missing stretch, and the function warns.
+#'
+#' One line is added to \code{preprocessing_history}.
+#'
+#' @param stft_obj The result of \code{\link{eeg_stft}}.
+#' @param verbose Logical. If \code{TRUE} (the default), says how many channels
+#'   were rebuilt.
+#'
+#' @return The recording (class \code{'eeg'}) that \code{eeg_stft()} was given,
+#'   with the data of the transformed channels worked out from the values.
+#'
+#' @examples
+#' \dontrun{
+#'   st <- eeg_stft(eeg, window_length = 1)
+#'
+#'   # Set 45 to 55 Hz to zero, only between 10 and 12 seconds
+#'   hz   <- st$frequencies >= 45 & st$frequencies <= 55
+#'   when <- st$times >= 10 & st$times <= 12
+#'   st$values[, hz, when] <- 0
+#'
+#'   eeg_new <- eeg_istft(st)
+#' }
+#'
+#' @seealso \code{\link{eeg_stft}}
+#' @export
+eeg_istft <- function(stft_obj, verbose = TRUE) {
+  # ---- input checks ----
+  if (!inherits(stft_obj, "eeg_stft")) {
+    stop("eeg_istft() takes the result of eeg_stft() (class 'eeg_stft'). ",
+         "Got: '", class(stft_obj)[1L], "'.", call. = FALSE)
+  }
+  if (!is.logical(verbose) || length(verbose) != 1L || is.na(verbose)) {
+    stop("verbose must be TRUE or FALSE.", call. = FALSE)
+  }
+  original <- stft_obj[["original"]]
+  if (!inherits(original, "eeg")) {
+    stop("eeg_istft(): the recording the values were made from is not in ",
+         "'stft_obj'. Run eeg_stft() again.", call. = FALSE)
+  }
+  values     <- stft_obj[["values"]]
+  chan_names <- stft_obj[["channels"]]
+  n_t        <- stft_obj[["n_times"]]
+  wsize      <- stft_obj[["window_samples"]]
+  hop        <- stft_obj[["step_samples"]]
+
+  shape <- c(length(chan_names), wsize / 2 + 1, ceiling(n_t / hop))
+  if (!is.complex(values) || length(dim(values)) != 3L ||
+      any(dim(values) != shape) ||
+      !(is.null(dimnames(values)[[1L]]) ||
+        identical(dimnames(values)[[1L]], chan_names))) {
+    stop("eeg_istft(): 'values' must still be a complex array of ",
+         paste(shape, collapse = " x "), " (channels x frequencies x time ",
+         "steps), with the channels in the order eeg_stft() gave them. Change ",
+         "the numbers inside it, for example ",
+         "values[, frequencies > 40, ] <- 0.", call. = FALSE)
+  }
+
+  # the rows of the recording that the values belong to
+  all_names <- original[["channels"]]
+  rows      <- match(chan_names, all_names)
+  if (anyNA(rows) || ncol(original[["data"]]) != n_t) {
+    stop("eeg_istft(): the values do not fit the recording in 'stft_obj' ",
+         "(other channel names or another length). Run eeg_stft() again.",
+         call. = FALSE)
+  }
+  twice <- intersect(chan_names, all_names[duplicated(all_names)])
+  if (length(twice) > 0L) {
+    stop("eeg_istft(): two channels of the recording are called ",
+         .name_list(twice), ". Give every channel its own name ",
+         "(rename_channels()) and run eeg_stft() again.", call. = FALSE)
+  }
+
+  # ---- back to the signal ----
+  signal <- .istft(values, n_t, hop)
+  bad <- which(rowSums(!is.finite(signal)) > 0L)
+  if (length(bad) > 0L) {
+    warning("eeg_istft(): missing or infinite values in ",
+            .name_list(chan_names[bad]), ". A value that cannot be used ",
+            "spoils every sample of its window.", call. = FALSE)
+  }
+
+  out <- original
+  out[["data"]][rows, ] <- signal
+  out$preprocessing_history <- c(out$preprocessing_history, list(paste0(
+    "eeg_istft(): rebuilt ", length(rows), " channel(s) from their short-time ",
+    "Fourier transform (window ", signif(stft_obj[["window_length"]], 7),
+    " s, step ", signif(stft_obj[["step"]], 7), " s).")))
+
+  if (verbose) {
+    message("eeg_istft(): ", length(rows), " of ", length(all_names),
+            " channels rebuilt from the values; the others are as they were.")
+  }
+  out
+}
+
+
+# ----------------------------------------------------------------------------
+# The way back. 'values' is what .stft() gives (changed or not), 'n_t' the
+# number of samples wanted, 'hop' the step in samples. Returns a matrix of
+# channels x n_t.
+#
+# Every time step is turned back into a piece of signal as long as the window,
+# multiplied by the window divided by the square root of (the sum of the
+# squared windows there, over the window length), and added where it lies. The
+# zeros that .stft() put in front and behind are cut off.
+# ----------------------------------------------------------------------------
+.istft <- function(values, n_t, hop, max_values = 4e6) {
+  n_ch   <- dim(values)[1L]
+  n_f    <- dim(values)[2L]
+  n_step <- dim(values)[3L]
+  wsize  <- 2 * (n_f - 1)
+  win    <- .stft_window(wsize)
+  cover  <- .stft_cover(win, hop, n_step)
+  syn    <- sqrt(cover / wsize)
+
+  out       <- matrix(0, length(cover), n_ch)
+  mirror    <- rev(seq_len(n_f)[-c(1L, n_f)])   # the frequencies below zero
+  per_block <- max(1, floor(max_values / (wsize * n_ch)))
+  blocks    <- split(seq_len(n_step), ceiling(seq_len(n_step) / per_block))
+  for (b in blocks) {
+    half <- aperm(values[, , b, drop = FALSE], c(2L, 3L, 1L))
+    dim(half) <- c(n_f, length(b) * n_ch)
+    full   <- rbind(half, Conj(half[mirror, , drop = FALSE]))
+    frames <- Re(stats::mvfft(full, inverse = TRUE)) / wsize
+    dim(frames) <- c(wsize, length(b), n_ch)
+    for (j in seq_along(b)) {
+      at       <- (b[j] - 1) * hop + seq_len(wsize)
+      out[at, ] <- out[at, ] + frames[, j, ] * (win / syn[at])
+    }
+  }
+  t(out[(wsize - hop) / 2 + seq_len(n_t), , drop = FALSE])
 }
 
 

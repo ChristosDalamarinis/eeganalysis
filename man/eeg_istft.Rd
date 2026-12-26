@@ -13,20 +13,22 @@ eeg_istft(stft_obj, verbose = TRUE)
 were rebuilt.}
 }
 \value{
-The recording (class \code{'eeg'}) that \code{eeg_stft()} was given,
-with the data of the transformed channels worked out from the values.
+The object that \code{eeg_stft()} was given (class \code{'eeg'},
+\code{'eeg_epochs'} or \code{'eeg_evoked'}), with the data of the
+transformed channels worked out from the values.
 }
 \description{
 Works the signal out from the values of \code{\link{eeg_stft}} and puts it
-back into the recording: the channels that were transformed are replaced,
-everything else is as it was. With values that were not changed you get your
-recording back, to rounding.
+back into the recording, the epochs or the averaged data they were made from:
+the channels that were transformed are replaced, everything else is as it
+was. With values that were not changed you get your data back, to rounding.
 }
 \details{
 \strong{What you can change.} Change numbers inside \code{values}, for
 example set some to zero or scale them. The array must keep its shape and
-stay complex. At frequency 0 and at half the sampling rate only the real part
-counts, because the signal is real.
+stay complex. For epochs and averaged data it has a fourth dimension, so
+\code{values[, k, s, ]} is every epoch or condition. At frequency 0 and at
+half the sampling rate only the real part counts, because the signal is real.
 
 \strong{What you get after a change.} A change in one time step reaches only
 the samples of its window, and overlapping windows blend into each other. The
@@ -39,6 +41,11 @@ whole recording, use \code{\link{eeg_bandpass}} or \code{\link{eeg_notch}}.
 \strong{Missing values.} A value that is missing or infinite spoils every
 sample of its window. A channel that had a few missing samples therefore
 comes back with a longer missing stretch, and the function warns.
+
+\strong{Epochs and averaged data.} The baseline of epochs is not corrected
+again, so a change can move the mean of the baseline window away from zero.
+The standard errors of averaged data (\code{se}) are left as they were: after
+a change they still describe the old average.
 
 One line is added to \code{preprocessing_history}.
 }
